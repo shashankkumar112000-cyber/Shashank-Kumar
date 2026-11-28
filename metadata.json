@@ -1,0 +1,6 @@
+{
+  "name": "VaaniSetu",
+  "description": "Multilingual Personal Voice Intelligence Assistant for understanding messages, bills, banking alerts, and deadlines in Hindi, English, Hinglish, and Indian languages.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

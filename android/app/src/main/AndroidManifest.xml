@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.vaanisetu">
+
+    <application
+        android:allowBackup="false"
+        android:label="VaaniSetu"
+        android:supportsRtl="true">
+
+        <!-- Official Android NotificationListenerService (no AccessibilityService workaround) -->
+        <service
+            android:name=".notifications.PaymentNotificationListenerService"
+            android:exported="false"
+            android:label="VaaniSetu Payment Notification Reader"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.notification.default_filter_types"
+                android:value="conversations|alerting" />
+        </service>
+
+    </application>
+</manifest>

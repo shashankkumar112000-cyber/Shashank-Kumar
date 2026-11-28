@@ -1,0 +1,620 @@
+import React from 'react';
+import {
+  AlertCircle,
+  Bell,
+  CalendarClock,
+  ChevronRight,
+  Clock,
+  EyeOff,
+  Globe,
+  IndianRupee,
+  Keyboard,
+  Link2,
+  MessageSquareText,
+  Mic,
+  Newspaper,
+  Plus,
+  Sparkles,
+  Tag,
+  BookmarkCheck,
+} from 'lucide-react';
+import type {
+  CustomTracker,
+  DeadlineTask,
+  GmailConnectionMode,
+  LanguageCode,
+  SmsConnectionMode,
+  VaaniMessage,
+} from '../types/vaani';
+import { EXAMPLE_PROMPTS, SUPPORTED_LANGUAGES, getUiCopy } from '../data/demoData';
+import {
+  extractPaymentTransactions,
+  filterTransactionsByPeriod,
+  summarizeTransactions,
+} from '../services/moneyParser';
+import { evaluateCustomTracker } from '../services/customTrackerMatcher';
+import { SponsoredBrandShowcase } from './SponsoredBrandShowcase';
+import { PinnedHomeMessageCard } from './PinnedHomeMessageCard';
+
+interface HomeScreenProps {
+  language: LanguageCode;
+  messages: VaaniMessage[];
+  deadlines: DeadlineTask[];
+  customTrackers: CustomTracker[];
+  hiddenFeatureIds: string[];
+  watchActiveCount: number;
+  watchReceivedCount: number;
+  gmailMode: GmailConnectionMode;
+  connectedGmailEmails: string[];
+  smsMode: SmsConnectionMode;
+  pinnedMessage?: VaaniMessage;
+  onStartVoice: () => void;
+  onStartTyping: () => void;
+  onRunExampleQuestion: (question: string) => void;
+  onOpenCustomTracker: (trackerId?: string) => void;
+  onOpenMessage: (messageId: string) => void;
+  onDismissPinnedMessage: () => void;
+  onHideFeature: (featureId: string) => void;
+  onNavigate: (
+    screen:
+      | 'messages'
+      | 'updates'
+      | 'deadlines'
+      | 'languages'
+      | 'accounts'
+      | 'money-summary'
+      | 'custom-space'
+      | 'message-watch'
+      | 'family-connect'
+      | 'newsletter-reader'
+      | 'offerbox'
+  ) => void;
+}
+
+export const HomeScreen: React.FC<HomeScreenProps> = ({
+  language,
+  messages,
+  deadlines,
+  customTrackers,
+  hiddenFeatureIds,
+  watchActiveCount,
+  watchReceivedCount,
+  gmailMode,
+  connectedGmailEmails,
+  smsMode,
+  pinnedMessage,
+  onStartVoice,
+  onStartTyping,
+  onRunExampleQuestion,
+  onOpenCustomTracker,
+  onOpenMessage,
+  onDismissPinnedMessage,
+  onHideFeature,
+  onNavigate,
+}) => {
+  const copy = getUiCopy(language);
+  const langMeta = SUPPORTED_LANGUAGES.find((l) => l.code === language);
+  const examples = EXAMPLE_PROMPTS[language] ?? EXAMPLE_PROMPTS.hinglish;
+
+  const urgentCount = messages.filter(
+    (m) => m.importance === 'urgent' || m.importance === 'important'
+  ).length;
+  const completedCount = deadlines.filter((d) => d.completed).length;
+  const remainingCount = deadlines.filter((d) => !d.completed).length;
+  const dueTodayCount = deadlines.filter(
+    (d) => !d.completed && d.dueCategory === 'due_today'
+  ).length;
+
+  const allTransactions = extractPaymentTransactions(messages, smsMode);
+
+  const monthlyMoney = summarizeTransactions(
+    filterTransactionsByPeriod(allTransactions, 'month', '', '')
+  );
+
+  const isVisible = (featureId: string) => !hiddenFeatureIds.includes(featureId);
+
+  const showMainGrid =
+    isVisible('messages') ||
+    isVisible('ask_anything') ||
+    isVisible('updates') ||
+    isVisible('deadlines');
+  const showAdditionalGrid = isVisible('money_summary') || isVisible('custom_space');
+  const showContentGrid = isVisible('newsletter_reader') || isVisible('offerbox');
+  const showWatchFamilyGrid = isVisible('message_watch') || isVisible('family_connect');
+  const visibleCustomTrackers = customTrackers.filter((t) =>
+    isVisible(`custom:${t.id}`)
+  );
+
+  const renderHideButton = (featureId: string, label: string) => (
+    <button
+      type="button"
+      onClick={(e) => {
+        e.stopPropagation();
+        onHideFeature(featureId);
+      }}
+      aria-label={`Hide ${label} from homepage`}
+      title={`Hide ${label}`}
+      className="absolute top-3.5 right-3.5 z-10 w-8 h-8 rounded-full bg-slate-50 hover:bg-slate-200 border border-slate-200 text-slate-500 hover:text-slate-900 flex items-center justify-center transition-colors"
+    >
+      <EyeOff className="w-4 h-4" />
+    </button>
+  );
+
+  return (
+    <div className="space-y-6 min-w-0">
+      {/* Demo transparency & quick language bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-2xl bg-white border border-slate-200">
+        <p className="text-xs sm:text-sm font-medium text-slate-700">
+          {connectedGmailEmails.length > 0
+            ? `Gmail connected (${connectedGmailEmails.join(', ')})${
+                smsMode === 'demo_simulated' ? ' · Demo SMS active' : ''
+              }`
+            : gmailMode === 'demo_simulated'
+              ? copy.demoBanner
+              : `No Gmail account connected.${
+                  smsMode === 'demo_simulated' ? ' · Demo SMS active' : ''
+                }`}
+        </p>
+        <button
+          type="button"
+          onClick={() => onNavigate('languages')}
+          className="min-h-[44px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-sm font-semibold flex items-center gap-2 whitespace-nowrap shrink-0 transition-colors"
+        >
+          <Globe className="w-4 h-4 text-teal-700" />
+          <span>{langMeta?.nativeName.split('·')[0].trim() ?? 'Hinglish'}</span>
+          <ChevronRight className="w-4 h-4 text-teal-700" />
+        </button>
+      </div>
+
+      {/* Prominent Microphone Focal Anchor */}
+      <section className="p-6 sm:p-8 rounded-3xl bg-white border border-slate-200 shadow-sm text-center">
+        <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
+          {copy.greeting}
+        </h1>
+        <p className="mt-2 text-base text-slate-600 max-w-xl mx-auto">
+          {copy.subtitle}
+        </p>
+
+        <div className="mt-6 flex flex-col items-center">
+          <button
+            type="button"
+            onClick={onStartVoice}
+            className="w-28 h-28 sm:w-32 sm:h-32 rounded-full bg-teal-700 hover:bg-teal-800 active:scale-95 text-white flex flex-col items-center justify-center shadow-lg shadow-teal-900/15 transition-all"
+            aria-label={copy.tapToSpeak}
+          >
+            <Mic className="w-11 h-11 sm:w-12 sm:h-12" />
+            <span className="mt-1 text-xs font-bold tracking-wide">SPEAK</span>
+          </button>
+
+          <p className="mt-4 text-lg font-bold text-slate-900">{copy.tapToSpeak}</p>
+          <p className="mt-0.5 text-sm text-slate-600">{copy.listeningHint}</p>
+
+          <button
+            type="button"
+            onClick={onStartTyping}
+            className="mt-4 min-h-[46px] px-5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-semibold text-sm flex items-center gap-2 whitespace-nowrap transition-colors"
+          >
+            <Keyboard className="w-4 h-4 text-slate-700" />
+            <span>{copy.typeInstead}</span>
+          </button>
+        </div>
+
+        {/* One-tap working demo examples */}
+        <div className="mt-6 pt-5 border-t border-slate-100 text-left">
+          <p className="text-xs font-semibold text-slate-600 mb-2.5">{copy.tryAsking}</p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            {examples.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => onRunExampleQuestion(q)}
+                className="min-h-[48px] px-4 py-2.5 rounded-2xl bg-slate-50 hover:bg-teal-50 border border-slate-200 hover:border-teal-300 text-left text-sm font-semibold text-slate-800 transition-colors"
+              >
+                “{q}”
+              </button>
+            ))}
+          </div>
+        </div>
+      </section>
+
+      {/* Temporary Important Message Display (sourced from existing Messages) */}
+      {pinnedMessage && (
+        <PinnedHomeMessageCard
+          message={pinnedMessage}
+          language={language}
+          onOpenMessage={onOpenMessage}
+          onDismiss={onDismissPinnedMessage}
+        />
+      )}
+
+      {/* Four Main Accessible Cards */}
+      {showMainGrid && (
+        <section aria-label="Main features" className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {/* Card 1: My Messages */}
+          {isVisible('messages') && (
+            <div className="relative">
+              {renderHideButton('messages', copy.myMessages)}
+              <button
+                type="button"
+                onClick={() => onNavigate('messages')}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center">
+                    <MessageSquareText className="w-6 h-6 text-teal-700" />
+                  </div>
+                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.myMessages}</h2>
+                  <p className="text-sm text-slate-600 tabular-nums">
+                    {messages.length} messages · Banking, Bills & Health
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Card 2: Ask Anything */}
+          {isVisible('ask_anything') && (
+            <div className="relative">
+              {renderHideButton('ask_anything', copy.askAnything)}
+              <button
+                type="button"
+                onClick={onStartVoice}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-center">
+                    <Sparkles className="w-6 h-6 text-sky-700" />
+                  </div>
+                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.askAnything}</h2>
+                  <p className="text-sm text-slate-600">
+                    Speak in Hindi, Hinglish or any Indian language
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Card 3: Important Updates */}
+          {isVisible('updates') && (
+            <div className="relative">
+              {renderHideButton('updates', copy.importantUpdates)}
+              <button
+                type="button"
+                onClick={() => onNavigate('updates')}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center">
+                    <AlertCircle className="w-6 h-6 text-amber-800" />
+                  </div>
+                  <h2 className="text-lg font-bold text-slate-900 pt-1">
+                    {copy.importantUpdates}
+                  </h2>
+                  <p className="text-sm text-slate-600 tabular-nums">
+                    {urgentCount} urgent & important alerts today
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Card 4: Deadlines */}
+          {isVisible('deadlines') && (
+            <div className="relative">
+              {renderHideButton('deadlines', copy.deadlines)}
+              <button
+                type="button"
+                onClick={() => onNavigate('deadlines')}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center">
+                    <CalendarClock className="w-6 h-6 text-rose-700" />
+                  </div>
+                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.deadlines}</h2>
+                  <p className="text-sm text-slate-600 tabular-nums">
+                    {completedCount} completed · {remainingCount} remaining ({dueTodayCount} due today)
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Fifth & Sixth Feature Cards: Paisa Ka Hisaab & Apna Section Banayein */}
+      {showAdditionalGrid && (
+        <section
+          aria-label="Additional features"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+        >
+          {isVisible('money_summary') && (
+            <div className="relative">
+              {renderHideButton('money_summary', copy.moneySummary)}
+              <button
+                type="button"
+                onClick={() => onNavigate('money-summary')}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center">
+                    <IndianRupee className="w-6 h-6 text-emerald-700" />
+                  </div>
+                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.moneySummary}</h2>
+                  <p className="text-sm text-slate-600 tabular-nums">
+                    Received ₹{Math.round(monthlyMoney.totalReceived).toLocaleString('en-IN')} · Spent ₹
+                    {Math.round(monthlyMoney.totalSpent).toLocaleString('en-IN')} this month
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Card 6: Apna Section Banayein / My Custom Space */}
+          {isVisible('custom_space') && (
+            <div className="relative">
+              {renderHideButton('custom_space', copy.customSpace)}
+              <button
+                type="button"
+                onClick={() => onOpenCustomTracker()}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center">
+                    <Plus className="w-6 h-6 text-teal-700" />
+                  </div>
+                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.customSpace}</h2>
+                  <p className="text-sm text-slate-600 tabular-nums">
+                    {customTrackers.length > 0
+                      ? `${customTrackers.length} saved · Create or manage your tracker`
+                      : 'Health, business, study ya apni pasand ka tracker banayein'}
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Newsletter Reader & OfferBox Section */}
+      {showContentGrid && (
+        <section
+          aria-label="Newsletter Reader and OfferBox"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+        >
+          {isVisible('newsletter_reader') && (
+            <div className="relative">
+              {renderHideButton('newsletter_reader', 'Newsletter Padhein')}
+              <button
+                type="button"
+                onClick={() => onNavigate('newsletter-reader')}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center">
+                    <Newspaper className="w-6 h-6 text-amber-800" />
+                  </div>
+                  <div className="pt-1">
+                    <h2 className="text-lg font-bold text-slate-900">Newsletter Padhein</h2>
+                    <p className="text-xs font-semibold text-slate-500">
+                      Your newsletters, organised in one place.
+                    </p>
+                  </div>
+                  <p className="text-sm text-slate-600">
+                    Read your favourite newsletters without searching through multiple emails.
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+
+          {/* OfferBox (Offers Padhein) Card immediately to the right of Newsletter Padhein */}
+          {isVisible('offerbox') && (
+            <div className="relative">
+              {renderHideButton('offerbox', 'OfferBox')}
+              <button
+                type="button"
+                onClick={() => onNavigate('offerbox')}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center">
+                    <Tag className="w-6 h-6 text-rose-700" />
+                  </div>
+                  <div className="pt-1">
+                    <h2 className="text-lg font-bold text-slate-900">OfferBox</h2>
+                    <p className="text-xs font-semibold text-slate-500">
+                      Offers Padhein · All your favourite offers in one place.
+                    </p>
+                  </div>
+                  <p className="text-sm text-slate-600">
+                    Discover discounts, coupons and special deals received from your subscribed brands and stores.
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Seventh & Eighth Feature Cards: Intezaar Wale Messages & Family Connect */}
+      {showWatchFamilyGrid && (
+        <section
+          aria-label="Message Watch and Family Connect"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+        >
+          {isVisible('message_watch') && (
+            <div className="relative">
+              {renderHideButton('message_watch', copy.messageWatch)}
+              <button
+                type="button"
+                onClick={() => onNavigate('message-watch')}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="relative w-11 h-11 rounded-2xl bg-indigo-50 border border-indigo-200 flex items-center justify-center">
+                    <Bell className="w-6 h-6 text-indigo-700" />
+                    <Clock className="w-3.5 h-3.5 text-indigo-700 bg-indigo-50 rounded-full absolute -bottom-0.5 -right-0.5" />
+                  </div>
+                  <div className="pt-1">
+                    <h2 className="text-lg font-bold text-slate-900">{copy.messageWatch}</h2>
+                    <p className="text-xs font-semibold text-slate-500">Message Watch</p>
+                  </div>
+                  <p className="text-sm text-slate-600">
+                    Waiting for an important message? VaaniSetu will notify you when it arrives.
+                  </p>
+                  <p className="text-xs font-semibold text-indigo-800 tabular-nums">
+                    {watchActiveCount} {watchActiveCount === 1 ? 'message' : 'messages'} being monitored
+                    {watchReceivedCount > 0 ? ` · ${watchReceivedCount} received` : ''}
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Eighth Feature Card: Family Connect (Upcoming Concept) */}
+          {isVisible('family_connect') && (
+            <div className="relative">
+              {renderHideButton('family_connect', 'Family Connect')}
+              <button
+                type="button"
+                onClick={() => onNavigate('family-connect')}
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-11 h-11 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+                      <svg
+                        viewBox="0 0 28 28"
+                        fill="none"
+                        className="w-6 h-6 text-slate-700"
+                        aria-hidden="true"
+                      >
+                        <path
+                          d="M7 11.5C9.5 7 18.5 7 21 11.5"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                          strokeDasharray="2 2"
+                        />
+                        <circle cx="7" cy="14" r="2.2" stroke="currentColor" strokeWidth="1.75" />
+                        <circle cx="21" cy="14" r="2.2" stroke="currentColor" strokeWidth="1.75" />
+                        <circle cx="14" cy="11.5" r="2.4" stroke="currentColor" strokeWidth="1.75" />
+                        <path
+                          d="M3.5 21.5c0-2 1.6-3.2 3.5-3.2 1.2 0 2.2.4 2.8 1.1M24.5 21.5c0-2-1.6-3.2-3.5-3.2-1.2 0-2.2.4-2.8 1.1M9.5 22c0-2.4 2-4 4.5-4s4.5 1.6 4.5 4"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                        />
+                      </svg>
+                    </div>
+                    <span className="text-[11px] font-bold tracking-wide uppercase text-slate-600 bg-slate-100 border border-slate-200 px-2 py-0.5 rounded-md">
+                      COMING SOON
+                    </span>
+                  </div>
+                  <div className="pt-1">
+                    <h2 className="text-lg font-bold text-slate-900">Family Connect</h2>
+                    <p className="text-xs font-semibold text-slate-500">
+                      Your Family, Connected.
+                    </p>
+                  </div>
+                  <p className="text-sm text-slate-600">
+                    Help your loved ones understand important messages, even when you are miles apart.
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Sponsored Brand Showcase (monetization block after 7th feature card, before Connected Accounts & Privacy) */}
+      <SponsoredBrandShowcase />
+
+      {/* Saved Personalized Trackers on Home (shown when user creates trackers & not hidden) */}
+      {visibleCustomTrackers.length > 0 && (
+        <section aria-label="My Custom Spaces" className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          {visibleCustomTrackers.map((tracker) => {
+            const evalResult = evaluateCustomTracker(
+              tracker,
+              messages,
+              deadlines,
+              allTransactions,
+              language
+            );
+            const featureId = `custom:${tracker.id}`;
+            return (
+              <div key={tracker.id} className="relative">
+                {renderHideButton(featureId, tracker.name)}
+                <button
+                  type="button"
+                  onClick={() => onOpenCustomTracker(tracker.id)}
+                  className="w-full h-full min-h-[112px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+                >
+                  <div className="space-y-1.5 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <BookmarkCheck className="w-5 h-5 text-teal-700 shrink-0" />
+                      <h3 className="text-base font-bold text-slate-900 truncate">
+                        {tracker.name}
+                      </h3>
+                    </div>
+                    <p className="text-xs font-semibold text-teal-800 tabular-nums">
+                      {evalResult.matchedMessages.length} messages ·{' '}
+                      {evalResult.matchedDeadlines.filter((d) => !d.completed).length} deadlines ·{' '}
+                      {evalResult.matchedTransactions.length} payments
+                    </p>
+                    <p className="text-sm text-slate-600 line-clamp-2">
+                      {evalResult.summaryText}
+                    </p>
+                  </div>
+                  <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+                </button>
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {/* Connected Accounts Summary Card */}
+      <button
+        type="button"
+        onClick={() => onNavigate('accounts')}
+        className="w-full p-5 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-center justify-between gap-4 transition-colors"
+      >
+        <div className="flex items-center gap-4 min-w-0">
+          <div className="w-11 h-11 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center shrink-0">
+            <Link2 className="w-5 h-5 text-slate-700" />
+          </div>
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-slate-900">
+              Connected Accounts & Privacy
+            </h3>
+            <p className="text-sm text-slate-600 truncate">
+              Gmail:{' '}
+              {connectedGmailEmails.length > 0
+                ? connectedGmailEmails.length === 1
+                  ? `Connected (${connectedGmailEmails[0]})`
+                  : `${connectedGmailEmails.length} connected (${connectedGmailEmails.join(', ')})`
+                : gmailMode === 'demo_simulated'
+                  ? 'Demo Simulated'
+                  : 'Not Connected'}{' '}
+              · Android SMS:{' '}
+              {smsMode === 'demo_simulated' ? 'Demo Simulated' : 'Disconnected'}
+            </p>
+          </div>
+        </div>
+        <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+      </button>
+    </div>
+  );
+};
