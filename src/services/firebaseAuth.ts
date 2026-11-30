@@ -8,11 +8,9 @@ import {
   type User,
 } from 'firebase/auth';
 import firebaseConfig from '../../firebase-applet-config.json';
+import { app, auth } from './firebaseClient';
 
 export const DEFAULT_FIREBASE_APP_NAME = '[DEFAULT]';
-
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-const auth = getAuth(app);
 
 export const SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'];
 
@@ -231,13 +229,23 @@ export const logoutGoogle = async (): Promise<void> => {
 };
 
 export const subscribeAuthUser = (
-  onUserChange: (identity: { uid: string | null; email?: string }) => void
+  onUserChange: (identity: {
+    uid: string | null;
+    email?: string;
+    emailVerified?: boolean;
+    user: User | null;
+  }) => void
 ) => {
   return onAuthStateChanged(auth, (user: User | null) => {
     if (user) {
-      onUserChange({ uid: user.uid, email: user.email ?? undefined });
+      onUserChange({
+        uid: user.uid,
+        email: user.email ?? undefined,
+        emailVerified: user.emailVerified,
+        user,
+      });
     } else {
-      onUserChange({ uid: null, email: undefined });
+      onUserChange({ uid: null, email: undefined, emailVerified: false, user: null });
     }
   });
 };

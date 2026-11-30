@@ -109,6 +109,37 @@ function parseRawPaymentAlert(params: {
 }): PaymentTransaction | null {
   const lower = params.rawText.toLowerCase();
 
+  // Ignore AutoPay mandate registrations, pre-debit/upcoming reminders, failed, or cancelled mandate alerts
+  if (
+    /\b(auto-?pay|e-?mandate|upi\s*mandate|mandate|standing\s*instruction)\b/i.test(lower) &&
+    (
+      /\b(registered|activated|created|cancelled|canceled|revoked|discontinued|failed|bounced|declined|will\s*be\s*(?:auto-)?debited|scheduled\s*for|pre-?debit|upcoming|maximum\s*amount)\b/i.test(lower) ||
+      !/\b(debited|paid|completed|succeeded)\b/i.test(lower)
+    ) &&
+    !/\b(has\s*been\s*debited|successfully\s*debited|debited\s*by\s*(?:rs|inr|₹))\b/i.test(lower)
+  ) {
+    return null;
+  }
+
+  // Ignore promotional cashback / discount / reward offer messages (handled in Cashback & Offers)
+  if (
+    /\b(cashback|instant\s*discount|scratch\s*card|reward\s*points|eligible\s*(?:transaction|purchase|order)|valid\s*(?:till|until|upto))\b/i.test(
+      lower
+    ) &&
+    !/\b(debited|credited|withdrawn)\b/i.test(lower)
+  ) {
+    return null;
+  }
+
+  // Ignore lottery/scam/gambling spam phrases even if they mention currency figures
+  if (
+    /\b(lottery|lucky\s*draw|kbc\s*winner|jackpot|bumper\s*prize|pre-?approved\s*(?:instant\s*)?loan|rummy\s*circle|online\s*casino|betting\s*bonus|customs\s*held|pay\s*to\s*release|tax\s*refund)\b/i.test(
+      lower
+    )
+  ) {
+    return null;
+  }
+
   const isCredited = /\b(credited|received|deposited)\b/i.test(lower);
   const isDebited = /\b(debited|paid|sent|withdrawn|spent|transfer to)\b/i.test(lower);
 

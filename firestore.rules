@@ -1,0 +1,636 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidStringList(listVal, maxItems, maxItemLen) {
+      return listVal is list &&
+        listVal.size() <= maxItems &&
+        (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= maxItemLen));
+    }
+
+    // Entity 1: UserPrivateProfile (/users/{userId}/private/profile)
+    function isValidPrivateProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'displayName', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == userId &&
+        data.uid == request.auth.uid &&
+        data.email is string && data.email.size() > 0 && data.email.size() <= 320 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 2: UserPreferences (/users/{userId}/settings/preferences)
+    function isValidUserPreferences(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'language', 'speechRate', 'autoSpeak',
+          'hiddenFeatureIds', 'pinnedHomeMessageId',
+          'audioDigestSelectedFeatureIds', 'audioDigestListeningMode',
+          'audioDigestAnnounceEmptySections', 'audioDigestPlayedIds',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'language', 'speechRate', 'autoSpeak',
+          'hiddenFeatureIds', 'pinnedHomeMessageId',
+          'audioDigestSelectedFeatureIds', 'audioDigestListeningMode',
+          'audioDigestAnnounceEmptySections', 'audioDigestPlayedIds',
+          'hiddenOfferIds', 'readNewsletterIds',
+          'savedMessageIds', 'manualSpamMessageIds',
+          'restoredNonSpamMessageIds', 'deletedMessageIds',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.language is string && data.language.size() <= 16 &&
+        data.language in ['hinglish', 'hi', 'en', 'mr', 'ta', 'te', 'bn', 'gu', 'kn', 'pa', 'ml'] &&
+        data.speechRate is number && data.speechRate >= 0.5 && data.speechRate <= 3.0 &&
+        data.autoSpeak is bool &&
+        isValidStringList(data.hiddenFeatureIds, 50, 80) &&
+        data.pinnedHomeMessageId is string && data.pinnedHomeMessageId.size() <= 128 &&
+        isValidStringList(data.audioDigestSelectedFeatureIds, 50, 80) &&
+        data.audioDigestListeningMode is string && data.audioDigestListeningMode.size() <= 16 &&
+        data.audioDigestListeningMode in ['new_only', 'all'] &&
+        data.audioDigestAnnounceEmptySections is bool &&
+        isValidStringList(data.audioDigestPlayedIds, 500, 160) &&
+        (!('hiddenOfferIds' in data) || isValidStringList(data.hiddenOfferIds, 200, 128)) &&
+        (!('readNewsletterIds' in data) || isValidStringList(data.readNewsletterIds, 500, 160)) &&
+        (!('savedMessageIds' in data) || isValidStringList(data.savedMessageIds, 500, 128)) &&
+        (!('manualSpamMessageIds' in data) || isValidStringList(data.manualSpamMessageIds, 500, 128)) &&
+        (!('restoredNonSpamMessageIds' in data) || isValidStringList(data.restoredNonSpamMessageIds, 500, 128)) &&
+        (!('deletedMessageIds' in data) || isValidStringList(data.deletedMessageIds, 500, 128)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 3: ConnectedGmailAccountDoc (/users/{userId}/gmailAccounts/{accountId})
+    function isValidGmailAccountDoc(data, userId, accountId) {
+      return data.keys().hasAll([
+          'ownerId', 'accountId', 'email', 'slotName',
+          'emailCount', 'newsletterCount', 'connectedAtIso',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'accountId', 'email', 'displayName', 'slotName',
+          'emailCount', 'newsletterCount', 'lastSyncedAtIso', 'lastSyncedLabel',
+          'connectedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.accountId) &&
+        data.accountId == accountId &&
+        data.email is string && data.email.size() > 0 && data.email.size() <= 320 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        data.slotName is string && data.slotName.size() > 0 && data.slotName.size() <= 128 &&
+        data.emailCount is number && data.emailCount >= 0 && data.emailCount <= 100000 &&
+        data.newsletterCount is number && data.newsletterCount >= 0 && data.newsletterCount <= 100000 &&
+        (!('lastSyncedAtIso' in data) || (data.lastSyncedAtIso is string && data.lastSyncedAtIso.size() <= 64)) &&
+        (!('lastSyncedLabel' in data) || (data.lastSyncedLabel is string && data.lastSyncedLabel.size() <= 64)) &&
+        data.connectedAtIso is string && data.connectedAtIso.size() > 0 && data.connectedAtIso.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 4: CustomTrackerDoc (/users/{userId}/customTrackers/{trackerId})
+    function isValidCustomTrackerDoc(data, userId, trackerId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'name', 'presetRole', 'topics',
+          'keywords', 'createdAtLabel', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'name', 'presetRole', 'topics',
+          'keywords', 'createdAtLabel', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.id == trackerId &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+        data.presetRole is string && data.presetRole.size() <= 24 &&
+        data.presetRole in ['patient', 'business', 'student', 'custom'] &&
+        isValidStringList(data.topics, 20, 40) &&
+        isValidStringList(data.keywords, 50, 64) &&
+        data.createdAtLabel is string && data.createdAtLabel.size() <= 64 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 5: MessageWatchAlertDoc (/users/{userId}/watchAlerts/{alertId})
+    function isValidWatchAlertDoc(data, userId, alertId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'alertName', 'sender', 'keywords', 'description',
+          'category', 'status', 'keepMonitoring', 'createdAtLabel',
+          'notificationCombo', 'matchedMessageIds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'alertName', 'sender', 'keywords', 'description',
+          'category', 'status', 'keepMonitoring', 'createdAtLabel',
+          'notificationCombo', 'matchedMessageIds', 'lastMatchedAtLabel',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.id == alertId &&
+        data.alertName is string && data.alertName.size() >= 1 && data.alertName.size() <= 120 &&
+        data.sender is string && data.sender.size() <= 120 &&
+        isValidStringList(data.keywords, 30, 64) &&
+        data.description is string && data.description.size() <= 500 &&
+        data.category is string && data.category.size() <= 24 &&
+        data.category in ['Banking', 'Bills', 'Healthcare', 'Government', 'Other'] &&
+        data.status is string && data.status.size() <= 24 &&
+        data.status in ['active', 'paused', 'received'] &&
+        data.keepMonitoring is bool &&
+        data.createdAtLabel is string && data.createdAtLabel.size() <= 64 &&
+        data.notificationCombo is string && data.notificationCombo.size() <= 32 &&
+        data.notificationCombo in [
+          'sound_only', 'vibration_only', 'voice_only',
+          'sound_vibration', 'voice_vibration', 'sound_voice_vibration'
+        ] &&
+        isValidStringList(data.matchedMessageIds, 100, 128) &&
+        (!('lastMatchedAtLabel' in data) || (data.lastMatchedAtLabel is string && data.lastMatchedAtLabel.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 6: SmartExpenseConfig (/users/{userId}/settings/smartExpenseConfig)
+    function isValidSmartExpenseConfig(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'enabledAppIds', 'trackingPaused',
+          'consentAccepted', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'enabledAppIds', 'trackingPaused',
+          'consentAccepted', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidStringList(data.enabledAppIds, 10, 24) &&
+        data.trackingPaused is bool &&
+        data.consentAccepted is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 7: SmartExpenseDoc (/users/{userId}/smartExpenses/{expenseId})
+    function isValidSmartExpenseDoc(data, userId, expenseId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'fingerprint', 'appId', 'appName',
+          'direction', 'counterparty', 'category', 'dateIso',
+          'dateLabel', 'timeLabel', 'sourceLabel', 'rawNotificationText',
+          'needsConfirmation', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'fingerprint', 'appId', 'appName',
+          'amount', 'direction', 'counterparty', 'category', 'dateIso',
+          'dateLabel', 'timeLabel', 'referenceId', 'description',
+          'sourceLabel', 'rawNotificationText', 'needsConfirmation',
+          'isUserEdited', 'isSampleTest', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.id == expenseId &&
+        data.fingerprint is string && data.fingerprint.size() > 0 && data.fingerprint.size() <= 256 &&
+        data.appId is string && data.appId.size() <= 24 &&
+        data.appId in ['gpay', 'phonepe', 'paytm', 'other'] &&
+        data.appName is string && data.appName.size() <= 64 &&
+        (!('amount' in data) || data.amount == null || (data.amount is number && data.amount >= 0 && data.amount <= 100000000)) &&
+        data.direction is string && data.direction.size() <= 16 &&
+        data.direction in ['received', 'spent', 'unknown'] &&
+        data.counterparty is string && data.counterparty.size() <= 120 &&
+        data.category is string && data.category.size() <= 24 &&
+        data.category in ['Food', 'Shopping', 'Travel', 'Bills', 'Transfers'] &&
+        data.dateIso is string && data.dateIso.size() <= 32 &&
+        data.dateLabel is string && data.dateLabel.size() <= 64 &&
+        data.timeLabel is string && data.timeLabel.size() <= 32 &&
+        (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+        data.sourceLabel is string && data.sourceLabel.size() <= 64 &&
+        data.rawNotificationText is string && data.rawNotificationText.size() <= 1000 &&
+        data.needsConfirmation is bool &&
+        (!('isUserEdited' in data) || data.isUserEdited is bool) &&
+        (!('isSampleTest' in data) || data.isSampleTest is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 8: AutoPaySettingsDoc (/users/{userId}/settings/autoPaySettings)
+    function isValidAutoPaySettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'preset', 'daysBefore', 'dismissedReminderKeys',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'preset', 'daysBefore', 'dismissedReminderKeys',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        data.preset is string && data.preset.size() <= 16 &&
+        data.preset in ['2', '3', '5', '7', 'custom'] &&
+        data.daysBefore is number && data.daysBefore >= 1 && data.daysBefore <= 60 &&
+        isValidStringList(data.dismissedReminderKeys, 200, 160) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 9: AutoPayMandateDoc (/users/{userId}/autoPayMandates/{mandateId})
+    function isValidAutoPayMandateDoc(data, userId, mandateId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'serviceName', 'paymentStatus', 'mandateStatus',
+          'sourceFingerprint', 'sourceChannel', 'rawText', 'isDemo',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'serviceName', 'amount', 'mandateLimit',
+          'activationDate', 'nextPaymentDate', 'lastPaymentDate',
+          'paymentFrequency', 'paymentStatus', 'mandateStatus', 'paymentMethod',
+          'sourceMessageId', 'sourceFingerprint', 'sourceChannel', 'rawText',
+          'isDemo', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.id == mandateId &&
+        data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 120 &&
+        (!('amount' in data) || data.amount == null || (data.amount is number && data.amount >= 0 && data.amount <= 100000000)) &&
+        (!('mandateLimit' in data) || data.mandateLimit == null || (data.mandateLimit is number && data.mandateLimit >= 0 && data.mandateLimit <= 100000000)) &&
+        (!('activationDate' in data) || data.activationDate == null || (data.activationDate is string && data.activationDate.size() <= 32)) &&
+        (!('nextPaymentDate' in data) || data.nextPaymentDate == null || (data.nextPaymentDate is string && data.nextPaymentDate.size() <= 32)) &&
+        (!('lastPaymentDate' in data) || data.lastPaymentDate == null || (data.lastPaymentDate is string && data.lastPaymentDate.size() <= 32)) &&
+        (!('paymentFrequency' in data) || data.paymentFrequency == null || (data.paymentFrequency is string && data.paymentFrequency.size() <= 48)) &&
+        data.paymentStatus is string && data.paymentStatus.size() <= 24 &&
+        data.paymentStatus in ['activated', 'upcoming', 'completed', 'failed', 'cancelled'] &&
+        data.mandateStatus is string && data.mandateStatus.size() <= 24 &&
+        data.mandateStatus in ['active', 'paused', 'cancelled', 'expired'] &&
+        (!('paymentMethod' in data) || data.paymentMethod == null || (data.paymentMethod is string && data.paymentMethod.size() <= 80)) &&
+        (!('sourceMessageId' in data) || data.sourceMessageId == null || (data.sourceMessageId is string && data.sourceMessageId.size() <= 128)) &&
+        data.sourceFingerprint is string && data.sourceFingerprint.size() > 0 && data.sourceFingerprint.size() <= 256 &&
+        data.sourceChannel is string && data.sourceChannel.size() <= 24 &&
+        data.sourceChannel in ['Demo SMS', 'Demo Email', 'Gmail', 'Notification', 'Manual'] &&
+        data.rawText is string && data.rawText.size() <= 1000 &&
+        data.isDemo is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 10: MobileRechargeDoc (/users/{userId}/mobileRecharges/{rechargeId})
+    function isValidMobileRechargeDoc(data, userId, rechargeId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'operator', 'sourceFingerprint',
+          'sourceChannel', 'rawText', 'isDemo', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'operator', 'amount', 'rechargeDate',
+          'validityDays', 'expiryDate', 'dataAllowance', 'callingBenefits',
+          'planDetails', 'mobileNumberMasked', 'sourceMessageId',
+          'sourceFingerprint', 'sourceChannel', 'rawText', 'isDemo',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.id == rechargeId &&
+        data.operator is string && data.operator.size() >= 1 && data.operator.size() <= 64 &&
+        (!('amount' in data) || data.amount == null || (data.amount is number && data.amount >= 0 && data.amount <= 1000000)) &&
+        (!('rechargeDate' in data) || data.rechargeDate == null || (data.rechargeDate is string && data.rechargeDate.size() <= 32)) &&
+        (!('validityDays' in data) || data.validityDays == null || (data.validityDays is number && data.validityDays >= 0 && data.validityDays <= 3650)) &&
+        (!('expiryDate' in data) || data.expiryDate == null || (data.expiryDate is string && data.expiryDate.size() <= 32)) &&
+        (!('dataAllowance' in data) || data.dataAllowance == null || (data.dataAllowance is string && data.dataAllowance.size() <= 120)) &&
+        (!('callingBenefits' in data) || data.callingBenefits == null || (data.callingBenefits is string && data.callingBenefits.size() <= 120)) &&
+        (!('planDetails' in data) || data.planDetails == null || (data.planDetails is string && data.planDetails.size() <= 200)) &&
+        (!('mobileNumberMasked' in data) || data.mobileNumberMasked == null || (data.mobileNumberMasked is string && data.mobileNumberMasked.size() <= 24)) &&
+        (!('sourceMessageId' in data) || data.sourceMessageId == null || (data.sourceMessageId is string && data.sourceMessageId.size() <= 128)) &&
+        data.sourceFingerprint is string && data.sourceFingerprint.size() > 0 && data.sourceFingerprint.size() <= 256 &&
+        data.sourceChannel is string && data.sourceChannel.size() <= 24 &&
+        data.sourceChannel in ['Demo SMS', 'Demo Email', 'Gmail', 'Notification', 'Manual'] &&
+        data.rawText is string && data.rawText.size() <= 1000 &&
+        data.isDemo is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // Entity 11: PaymentOfferDoc (/users/{userId}/paymentOffers/{offerId})
+    function isValidPaymentOfferDoc(data, userId, offerId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'paymentPlatform', 'offerType', 'offerTypeLabel',
+          'applicableActivity', 'offerDescription', 'offerStatus',
+          'sourceFingerprint', 'sourcePlatform', 'rawText', 'isDemo',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'paymentPlatform', 'merchantName', 'offerType',
+          'offerTypeLabel', 'applicableActivity', 'cashbackAmount',
+          'discountAmount', 'rewardLabel', 'minimumTransactionAmount',
+          'maximumCashbackLimit', 'offerDescription', 'expiryDate',
+          'termsAndConditions', 'offerLink', 'offerStatus', 'sourceMessageId',
+          'sourceFingerprint', 'sourcePlatform', 'rawText', 'isDemo',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.id == offerId &&
+        data.paymentPlatform is string && data.paymentPlatform.size() <= 32 &&
+        data.paymentPlatform in [
+          'Paytm', 'PhonePe', 'Google Pay', 'Amazon Pay',
+          'BHIM', 'CRED', 'MobiKwik', 'Other Payment App'
+        ] &&
+        (!('merchantName' in data) || data.merchantName == null || (data.merchantName is string && data.merchantName.size() <= 100)) &&
+        data.offerType is string && data.offerType.size() <= 24 &&
+        data.offerType in ['cashback', 'discount', 'reward'] &&
+        data.offerTypeLabel is string && data.offerTypeLabel.size() >= 1 && data.offerTypeLabel.size() <= 48 &&
+        data.applicableActivity is string && data.applicableActivity.size() >= 1 && data.applicableActivity.size() <= 64 &&
+        (!('cashbackAmount' in data) || data.cashbackAmount == null || (data.cashbackAmount is number && data.cashbackAmount >= 0 && data.cashbackAmount <= 1000000)) &&
+        (!('discountAmount' in data) || data.discountAmount == null || (data.discountAmount is number && data.discountAmount >= 0 && data.discountAmount <= 1000000)) &&
+        (!('rewardLabel' in data) || data.rewardLabel == null || (data.rewardLabel is string && data.rewardLabel.size() <= 120)) &&
+        (!('minimumTransactionAmount' in data) || data.minimumTransactionAmount == null || (data.minimumTransactionAmount is number && data.minimumTransactionAmount >= 0 && data.minimumTransactionAmount <= 10000000)) &&
+        (!('maximumCashbackLimit' in data) || data.maximumCashbackLimit == null || (data.maximumCashbackLimit is number && data.maximumCashbackLimit >= 0 && data.maximumCashbackLimit <= 1000000)) &&
+        data.offerDescription is string && data.offerDescription.size() <= 400 &&
+        (!('expiryDate' in data) || data.expiryDate == null || (data.expiryDate is string && data.expiryDate.size() <= 32)) &&
+        (!('termsAndConditions' in data) || data.termsAndConditions == null || (data.termsAndConditions is string && data.termsAndConditions.size() <= 400)) &&
+        (!('offerLink' in data) || data.offerLink == null || (data.offerLink is string && data.offerLink.size() <= 500)) &&
+        data.offerStatus is string && data.offerStatus.size() <= 24 &&
+        data.offerStatus in ['active', 'expiring_soon', 'expired', 'unknown_expiry'] &&
+        (!('sourceMessageId' in data) || data.sourceMessageId == null || (data.sourceMessageId is string && data.sourceMessageId.size() <= 128)) &&
+        data.sourceFingerprint is string && data.sourceFingerprint.size() > 0 && data.sourceFingerprint.size() <= 256 &&
+        data.sourcePlatform is string && data.sourcePlatform.size() <= 24 &&
+        data.sourcePlatform in ['Demo SMS', 'Demo Email', 'Gmail', 'Notification', 'Manual'] &&
+        data.rawText is string && data.rawText.size() <= 1000 &&
+        data.isDemo is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      match /private/profile {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isOwner(userId) &&
+          isValidPrivateProfile(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isOwner(userId) &&
+          isValidPrivateProfile(incoming(), userId) &&
+          incoming().uid == existing().uid &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'updatedAt']);
+        allow delete: if isValidId(userId) && isOwner(userId);
+      }
+
+      match /settings/preferences {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isOwner(userId) &&
+          isValidUserPreferences(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isOwner(userId) &&
+          isValidUserPreferences(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'language', 'speechRate', 'autoSpeak',
+            'hiddenFeatureIds', 'pinnedHomeMessageId',
+            'audioDigestSelectedFeatureIds', 'audioDigestListeningMode',
+            'audioDigestAnnounceEmptySections', 'audioDigestPlayedIds',
+            'hiddenOfferIds', 'readNewsletterIds',
+            'savedMessageIds', 'manualSpamMessageIds',
+            'restoredNonSpamMessageIds', 'deletedMessageIds',
+            'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isOwner(userId);
+      }
+
+      match /settings/smartExpenseConfig {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isOwner(userId) &&
+          isValidSmartExpenseConfig(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isOwner(userId) &&
+          isValidSmartExpenseConfig(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'enabledAppIds', 'trackingPaused', 'consentAccepted', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isOwner(userId);
+      }
+
+      match /settings/autoPaySettings {
+        allow get: if isValidId(userId) && isOwner(userId);
+        allow create: if isValidId(userId) && isOwner(userId) &&
+          isValidAutoPaySettings(incoming(), userId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isOwner(userId) &&
+          isValidAutoPaySettings(incoming(), userId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'preset', 'daysBefore', 'dismissedReminderKeys', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isOwner(userId);
+      }
+
+      match /gmailAccounts/{accountId} {
+        allow get: if isValidId(userId) && isValidId(accountId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(accountId) && isOwner(userId) &&
+          isValidGmailAccountDoc(incoming(), userId, accountId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(accountId) && isOwner(userId) &&
+          isValidGmailAccountDoc(incoming(), userId, accountId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().accountId == existing().accountId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'email', 'displayName', 'slotName', 'emailCount', 'newsletterCount',
+            'lastSyncedAtIso', 'lastSyncedLabel', 'connectedAtIso', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(accountId) && isOwner(userId);
+      }
+
+      match /customTrackers/{trackerId} {
+        allow get: if isValidId(userId) && isValidId(trackerId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(trackerId) && isOwner(userId) &&
+          isValidCustomTrackerDoc(incoming(), userId, trackerId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(trackerId) && isOwner(userId) &&
+          isValidCustomTrackerDoc(incoming(), userId, trackerId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'presetRole', 'topics', 'keywords', 'createdAtLabel', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(trackerId) && isOwner(userId);
+      }
+
+      match /watchAlerts/{alertId} {
+        allow get: if isValidId(userId) && isValidId(alertId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(alertId) && isOwner(userId) &&
+          isValidWatchAlertDoc(incoming(), userId, alertId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(alertId) && isOwner(userId) &&
+          isValidWatchAlertDoc(incoming(), userId, alertId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'keepMonitoring', 'matchedMessageIds', 'lastMatchedAtLabel', 'updatedAt'
+            ]) ||
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'alertName', 'sender', 'keywords', 'description', 'category',
+              'status', 'keepMonitoring', 'notificationCombo',
+              'matchedMessageIds', 'lastMatchedAtLabel', 'updatedAt'
+            ])
+          );
+        allow delete: if isValidId(userId) && isValidId(alertId) && isOwner(userId);
+      }
+
+      match /smartExpenses/{expenseId} {
+        allow get: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
+          isValidSmartExpenseDoc(incoming(), userId, expenseId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(expenseId) && isOwner(userId) &&
+          isValidSmartExpenseDoc(incoming(), userId, expenseId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'amount', 'direction', 'counterparty', 'category',
+            'dateIso', 'dateLabel', 'timeLabel', 'referenceId',
+            'description', 'needsConfirmation', 'isUserEdited', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(expenseId) && isOwner(userId);
+      }
+
+      match /autoPayMandates/{mandateId} {
+        allow get: if isValidId(userId) && isValidId(mandateId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(mandateId) && isOwner(userId) &&
+          isValidAutoPayMandateDoc(incoming(), userId, mandateId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(mandateId) && isOwner(userId) &&
+          isValidAutoPayMandateDoc(incoming(), userId, mandateId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'serviceName', 'amount', 'mandateLimit', 'activationDate',
+            'nextPaymentDate', 'lastPaymentDate', 'paymentFrequency',
+            'paymentStatus', 'mandateStatus', 'paymentMethod',
+            'sourceMessageId', 'sourceFingerprint', 'sourceChannel',
+            'rawText', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(mandateId) && isOwner(userId);
+      }
+
+      match /mobileRecharges/{rechargeId} {
+        allow get: if isValidId(userId) && isValidId(rechargeId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(rechargeId) && isOwner(userId) &&
+          isValidMobileRechargeDoc(incoming(), userId, rechargeId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(rechargeId) && isOwner(userId) &&
+          isValidMobileRechargeDoc(incoming(), userId, rechargeId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'operator', 'amount', 'rechargeDate', 'validityDays',
+            'expiryDate', 'dataAllowance', 'callingBenefits',
+            'planDetails', 'mobileNumberMasked', 'sourceMessageId',
+            'sourceFingerprint', 'sourceChannel', 'rawText', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(rechargeId) && isOwner(userId);
+      }
+
+      match /paymentOffers/{offerId} {
+        allow get: if isValidId(userId) && isValidId(offerId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(offerId) && isOwner(userId) &&
+          isValidPaymentOfferDoc(incoming(), userId, offerId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(offerId) && isOwner(userId) &&
+          isValidPaymentOfferDoc(incoming(), userId, offerId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'paymentPlatform', 'merchantName', 'offerType', 'offerTypeLabel',
+            'applicableActivity', 'cashbackAmount', 'discountAmount',
+            'rewardLabel', 'minimumTransactionAmount', 'maximumCashbackLimit',
+            'offerDescription', 'expiryDate', 'termsAndConditions',
+            'offerLink', 'offerStatus', 'sourceMessageId',
+            'sourceFingerprint', 'sourcePlatform', 'rawText', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(offerId) && isOwner(userId);
+      }
+    }
+  }
+}

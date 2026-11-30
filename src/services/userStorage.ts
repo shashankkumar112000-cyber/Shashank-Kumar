@@ -1,7 +1,12 @@
 import type {
   AudioDigestPreferences,
+  AutoPayMandate,
+  AutoPayNotificationSettings,
   ConnectedGmailAccount,
   HomeFeatureId,
+  IngestedFinanceMessage,
+  MobileRechargeRecord,
+  PaymentOfferRecord,
   SmartExpenseTrackingState,
 } from '../types/vaani';
 
@@ -107,14 +112,14 @@ export function loadConnectedGmailAccounts(): ConnectedGmailAccount[] {
           typeof item === 'object' &&
           typeof item.id === 'string' &&
           typeof item.email === 'string' &&
-          item.email.trim().length > 0
+          item.email.trim().length > 0 &&
+          item.slotName !== 'oauth_backend'
       )
       .map((item) => ({
         id: item.id,
         email: item.email.trim(),
         displayName: typeof item.displayName === 'string' ? item.displayName : undefined,
         slotName: typeof item.slotName === 'string' ? item.slotName : '[DEFAULT]',
-        // Tokens are never persisted in localStorage; restored accounts prompt reconnect on refresh
         status: 'session_expired',
         isLoading: false,
         error: null,
@@ -137,17 +142,19 @@ export function loadConnectedGmailAccounts(): ConnectedGmailAccount[] {
 
 export function saveConnectedGmailAccounts(accounts: ConnectedGmailAccount[]): void {
   try {
-    const safeMetadata = accounts.map((acc) => ({
-      id: acc.id,
-      email: acc.email,
-      displayName: acc.displayName,
-      slotName: acc.slotName,
-      emailCount: acc.emailCount,
-      newsletterCount: acc.newsletterCount,
-      lastSyncedAtIso: acc.lastSyncedAtIso,
-      lastSyncedLabel: acc.lastSyncedLabel,
-      connectedAtIso: acc.connectedAtIso,
-    }));
+    const safeMetadata = accounts
+      .filter((acc) => acc.slotName !== 'oauth_backend')
+      .map((acc) => ({
+        id: acc.id,
+        email: acc.email,
+        displayName: acc.displayName,
+        slotName: acc.slotName,
+        emailCount: acc.emailCount,
+        newsletterCount: acc.newsletterCount,
+        lastSyncedAtIso: acc.lastSyncedAtIso,
+        lastSyncedLabel: acc.lastSyncedLabel,
+        connectedAtIso: acc.connectedAtIso,
+      }));
     window.localStorage.setItem(
       GMAIL_ACCOUNTS_STORAGE_KEY,
       JSON.stringify(safeMetadata)
@@ -263,3 +270,346 @@ export function savePinnedHomeMessageIdForUser(
     // Ignore storage quota issues
   }
 }
+
+const HIDDEN_OFFERS_PREFIX = 'vaanisetu_hidden_offers_v1';
+const READ_NEWSLETTERS_PREFIX = 'vaanisetu_read_newsletters_v1';
+
+export function loadHiddenOfferIdsForUser(scope: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(`${HIDDEN_OFFERS_PREFIX}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? Array.from(
+          new Set(
+            parsed.filter(
+              (item): item is string => typeof item === 'string' && item.trim().length > 0
+            )
+          )
+        ).slice(0, 200)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveHiddenOfferIdsForUser(scope: string, offerIds: string[]): void {
+  try {
+    const unique = Array.from(
+      new Set(offerIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+    ).slice(0, 200);
+    window.localStorage.setItem(
+      `${HIDDEN_OFFERS_PREFIX}::${scope}`,
+      JSON.stringify(unique)
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadReadNewsletterIdsForUser(scope: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(`${READ_NEWSLETTERS_PREFIX}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? Array.from(
+          new Set(
+            parsed.filter(
+              (item): item is string => typeof item === 'string' && item.trim().length > 0
+            )
+          )
+        ).slice(0, 500)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveReadNewsletterIdsForUser(scope: string, newsletterIds: string[]): void {
+  try {
+    const unique = Array.from(
+      new Set(newsletterIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+    ).slice(0, 500);
+    window.localStorage.setItem(
+      `${READ_NEWSLETTERS_PREFIX}::${scope}`,
+      JSON.stringify(unique)
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+const AUTOPAY_SETTINGS_PREFIX = 'vaanisetu_autopay_settings_v1';
+const DISMISSED_FINANCE_REMINDERS_PREFIX = 'vaanisetu_dismissed_finance_reminders_v1';
+const INGESTED_FINANCE_MSGS_PREFIX = 'vaanisetu_ingested_finance_msgs_v1';
+const AUTOPAY_MANDATES_PREFIX = 'vaanisetu_autopay_mandates_v1';
+const MOBILE_RECHARGES_PREFIX = 'vaanisetu_mobile_recharges_v1';
+const PAYMENT_OFFERS_PREFIX = 'vaanisetu_payment_offers_v1';
+
+export function getDefaultAutoPaySettings(): AutoPayNotificationSettings {
+  return {
+    preset: '2',
+    daysBefore: 2,
+  };
+}
+
+export function loadAutoPaySettingsForUser(scope: string): AutoPayNotificationSettings {
+  const defaults = getDefaultAutoPaySettings();
+  try {
+    const raw = window.localStorage.getItem(`${AUTOPAY_SETTINGS_PREFIX}::${scope}`);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<AutoPayNotificationSettings>;
+    const daysNum = Number(parsed.daysBefore);
+    const daysBefore = Number.isFinite(daysNum)
+      ? Math.max(1, Math.min(60, Math.round(daysNum)))
+      : defaults.daysBefore;
+    const preset =
+      parsed.preset === '2' ||
+      parsed.preset === '3' ||
+      parsed.preset === '5' ||
+      parsed.preset === '7' ||
+      parsed.preset === 'custom'
+        ? parsed.preset
+        : 'custom';
+    return { preset, daysBefore };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveAutoPaySettingsForUser(
+  scope: string,
+  settings: AutoPayNotificationSettings
+): void {
+  try {
+    const daysBefore = Math.max(1, Math.min(60, Math.round(settings.daysBefore || 2)));
+    const preset =
+      settings.preset === '2' ||
+      settings.preset === '3' ||
+      settings.preset === '5' ||
+      settings.preset === '7' ||
+      settings.preset === 'custom'
+        ? settings.preset
+        : 'custom';
+    window.localStorage.setItem(
+      `${AUTOPAY_SETTINGS_PREFIX}::${scope}`,
+      JSON.stringify({ preset, daysBefore })
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadDismissedFinanceReminderKeysForUser(scope: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(
+      `${DISMISSED_FINANCE_REMINDERS_PREFIX}::${scope}`
+    );
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? Array.from(
+          new Set(
+            parsed.filter(
+              (item): item is string => typeof item === 'string' && item.trim().length > 0
+            )
+          )
+        ).slice(0, 200)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveDismissedFinanceReminderKeysForUser(
+  scope: string,
+  keys: string[]
+): void {
+  try {
+    const unique = Array.from(
+      new Set(keys.filter((k) => typeof k === 'string' && k.trim().length > 0))
+    ).slice(0, 200);
+    window.localStorage.setItem(
+      `${DISMISSED_FINANCE_REMINDERS_PREFIX}::${scope}`,
+      JSON.stringify(unique)
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadIngestedFinanceMessagesForUser(scope: string): IngestedFinanceMessage[] {
+  try {
+    const raw = window.localStorage.getItem(`${INGESTED_FINANCE_MSGS_PREFIX}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as IngestedFinanceMessage[]).slice(0, 200) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveIngestedFinanceMessagesForUser(
+  scope: string,
+  items: IngestedFinanceMessage[]
+): void {
+  try {
+    window.localStorage.setItem(
+      `${INGESTED_FINANCE_MSGS_PREFIX}::${scope}`,
+      JSON.stringify(items.slice(0, 200))
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadStoredAutoPayMandatesForUser(scope: string): AutoPayMandate[] {
+  try {
+    const raw = window.localStorage.getItem(`${AUTOPAY_MANDATES_PREFIX}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as AutoPayMandate[]).slice(0, 200) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredAutoPayMandatesForUser(
+  scope: string,
+  mandates: AutoPayMandate[]
+): void {
+  try {
+    window.localStorage.setItem(
+      `${AUTOPAY_MANDATES_PREFIX}::${scope}`,
+      JSON.stringify(mandates.slice(0, 200))
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadStoredMobileRechargesForUser(scope: string): MobileRechargeRecord[] {
+  try {
+    const raw = window.localStorage.getItem(`${MOBILE_RECHARGES_PREFIX}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as MobileRechargeRecord[]).slice(0, 200) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredMobileRechargesForUser(
+  scope: string,
+  recharges: MobileRechargeRecord[]
+): void {
+  try {
+    window.localStorage.setItem(
+      `${MOBILE_RECHARGES_PREFIX}::${scope}`,
+      JSON.stringify(recharges.slice(0, 200))
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadStoredPaymentOffersForUser(scope: string): PaymentOfferRecord[] {
+  try {
+    const raw = window.localStorage.getItem(`${PAYMENT_OFFERS_PREFIX}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as PaymentOfferRecord[]).slice(0, 200) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveStoredPaymentOffersForUser(
+  scope: string,
+  offers: PaymentOfferRecord[]
+): void {
+  try {
+    window.localStorage.setItem(
+      `${PAYMENT_OFFERS_PREFIX}::${scope}`,
+      JSON.stringify(offers.slice(0, 200))
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+const SAVED_MESSAGES_PREFIX = 'vaanisetu_saved_messages_v1';
+const MANUAL_SPAM_PREFIX = 'vaanisetu_manual_spam_v1';
+const RESTORED_NON_SPAM_PREFIX = 'vaanisetu_restored_non_spam_v1';
+const DELETED_MESSAGES_PREFIX = 'vaanisetu_deleted_messages_v1';
+
+function loadBoundedIdList(prefix: string, scope: string, maxItems = 500): string[] {
+  try {
+    const raw = window.localStorage.getItem(`${prefix}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? Array.from(
+          new Set(
+            parsed.filter(
+              (item): item is string => typeof item === 'string' && item.trim().length > 0
+            )
+          )
+        ).slice(0, maxItems)
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveBoundedIdList(
+  prefix: string,
+  scope: string,
+  ids: string[],
+  maxItems = 500
+): void {
+  try {
+    const unique = Array.from(
+      new Set(ids.filter((id) => typeof id === 'string' && id.trim().length > 0))
+    ).slice(0, maxItems);
+    window.localStorage.setItem(`${prefix}::${scope}`, JSON.stringify(unique));
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadSavedMessageIdsForUser(scope: string): string[] {
+  return loadBoundedIdList(SAVED_MESSAGES_PREFIX, scope);
+}
+
+export function saveSavedMessageIdsForUser(scope: string, ids: string[]): void {
+  saveBoundedIdList(SAVED_MESSAGES_PREFIX, scope, ids);
+}
+
+export function loadManualSpamIdsForUser(scope: string): string[] {
+  return loadBoundedIdList(MANUAL_SPAM_PREFIX, scope);
+}
+
+export function saveManualSpamIdsForUser(scope: string, ids: string[]): void {
+  saveBoundedIdList(MANUAL_SPAM_PREFIX, scope, ids);
+}
+
+export function loadRestoredNonSpamIdsForUser(scope: string): string[] {
+  return loadBoundedIdList(RESTORED_NON_SPAM_PREFIX, scope);
+}
+
+export function saveRestoredNonSpamIdsForUser(scope: string, ids: string[]): void {
+  saveBoundedIdList(RESTORED_NON_SPAM_PREFIX, scope, ids);
+}
+
+export function loadDeletedMessageIdsForUser(scope: string): string[] {
+  return loadBoundedIdList(DELETED_MESSAGES_PREFIX, scope);
+}
+
+export function saveDeletedMessageIdsForUser(scope: string, ids: string[]): void {
+  saveBoundedIdList(DELETED_MESSAGES_PREFIX, scope, ids);
+}
+
+
+

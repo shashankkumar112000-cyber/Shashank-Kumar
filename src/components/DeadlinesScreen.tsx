@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertCircle,
   Calendar,
@@ -29,7 +29,7 @@ const FILTERS: Array<{ id: 'all' | DeadlineStatus; label: string }> = [
   { id: 'completed', label: 'Completed' },
 ];
 
-export const DeadlinesScreen: React.FC<DeadlinesScreenProps> = ({
+export const DeadlinesScreen: React.FC<DeadlinesScreenProps> = React.memo(({
   deadlines,
   filter,
   onChangeFilter,
@@ -38,25 +38,62 @@ export const DeadlinesScreen: React.FC<DeadlinesScreenProps> = ({
   onToggleComplete,
   onOpenMessage,
 }) => {
-  const completedCount = deadlines.filter((d) => d.completed).length;
-  const remainingCount = deadlines.filter((d) => !d.completed).length;
-  const overdueCount = deadlines.filter(
-    (d) => !d.completed && d.dueCategory === 'overdue'
-  ).length;
-  const dueTodayCount = deadlines.filter(
-    (d) => !d.completed && d.dueCategory === 'due_today'
-  ).length;
+  const {
+    completedCount,
+    remainingCount,
+    overdueCount,
+    dueTodayCount,
+    upcomingCount,
+  } = useMemo(() => {
+    let completed = 0;
+    let remaining = 0;
+    let overdue = 0;
+    let dueToday = 0;
+    let upcoming = 0;
+    for (const d of deadlines) {
+      if (d.completed) {
+        completed += 1;
+      } else {
+        remaining += 1;
+        if (d.dueCategory === 'overdue') overdue += 1;
+        else if (d.dueCategory === 'due_today') dueToday += 1;
+        else if (d.dueCategory === 'upcoming') upcoming += 1;
+      }
+    }
+    return {
+      completedCount: completed,
+      remainingCount: remaining,
+      overdueCount: overdue,
+      dueTodayCount: dueToday,
+      upcomingCount: upcoming,
+    };
+  }, [deadlines]);
 
-  const filtered = deadlines.filter((d) => {
-    if (filter === 'all') return true;
-    if (filter === 'completed') return d.completed;
-    return !d.completed && d.dueCategory === filter;
-  });
+  const filtered = useMemo(
+    () =>
+      deadlines.filter((d) => {
+        if (filter === 'all') return true;
+        if (filter === 'completed') return d.completed;
+        return !d.completed && d.dueCategory === filter;
+      }),
+    [deadlines, filter]
+  );
 
   const getCountForTab = (tabId: 'all' | DeadlineStatus) => {
-    if (tabId === 'all') return deadlines.length;
-    if (tabId === 'completed') return completedCount;
-    return deadlines.filter((d) => !d.completed && d.dueCategory === tabId).length;
+    switch (tabId) {
+      case 'all':
+        return deadlines.length;
+      case 'completed':
+        return completedCount;
+      case 'overdue':
+        return overdueCount;
+      case 'due_today':
+        return dueTodayCount;
+      case 'upcoming':
+        return upcomingCount;
+      default:
+        return 0;
+    }
   };
 
   const getStatusLabel = (task: DeadlineTask) => {
@@ -240,4 +277,4 @@ export const DeadlinesScreen: React.FC<DeadlinesScreenProps> = ({
       )}
     </div>
   );
-};
+});

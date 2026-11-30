@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowLeft,
   Calendar,
+  Clock,
   Globe,
   Loader2,
   Mail,
@@ -9,10 +10,13 @@ import {
   Pause,
   Play,
   Plus,
+  RotateCw,
+  Sparkles,
   Square,
   Volume2,
+  X,
 } from 'lucide-react';
-import type { LanguageCode, NewsletterItem } from '../types/vaani';
+import type { LanguageCode, NewsletterItem, NewsletterSummaryResult } from '../types/vaani';
 import { SUPPORTED_LANGUAGES } from '../data/demoData';
 import {
   DEFAULT_SPEECH_RATE,
@@ -21,44 +25,77 @@ import {
   SPEECH_RATE_STEP,
   formatSpeechRate,
   normalizeSpeechRate,
+  unlockAudioPlayback,
 } from '../services/voiceService';
 import {
   NewsletterTtsError,
+  estimateNewsletterReadingMinutes,
   extractNewsletterSections,
   fetchNewsletterSectionAudioBlobUrl,
+  formatNewsletterReadingTime,
   getLanguageDisplayLabel,
   isNewsletterTtsInCooldown,
   speakSectionViaBrowserFallback,
   stopBrowserSpeechFallback,
   translateNewsletterSections,
 } from '../services/newsletterAudioService';
+import {
+  buildSummarySpeechSegments,
+  formatSummaryListenTime,
+  getCachedNewsletterSummary,
+  getOrGenerateNewsletterSummary,
+  type SummarySpeechSegment,
+} from '../services/newsletterSummaryService';
 import { SafeNewsletterContent } from './SafeNewsletterContent';
 
 interface NewsletterDetailScreenProps {
   newsletter: NewsletterItem;
   onBack: () => void;
   defaultLanguage?: LanguageCode;
+  onChangeLanguage?: (lang: LanguageCode) => void;
   defaultSpeechRate?: number;
+  userScope?: string;
 }
 
 type PlaybackStatus = 'idle' | 'loading' | 'playing' | 'paused';
+type AudioPlaybackMode = 'full' | 'summary';
 
 export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
   newsletter,
   onBack,
   defaultLanguage = 'hi',
+  onChangeLanguage,
   defaultSpeechRate = DEFAULT_SPEECH_RATE,
+  userScope = 'guest',
 }) => {
   const [listenLanguage, setListenLanguage] = useState<LanguageCode>(defaultLanguage);
   const [playbackRate, setPlaybackRate] = useState<number>(() =>
     normalizeSpeechRate(defaultSpeechRate)
   );
   const [playbackStatus, setPlaybackStatus] = useState<PlaybackStatus>('idle');
+  const [activeAudioMode, setActiveAudioMode] = useState<AudioPlaybackMode>('full');
   const [activeSectionIndex, setActiveSectionIndex] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState<string>('');
   const [audioError, setAudioError] = useState<string | null>(null);
 
+  const [summaryPanelOpen, setSummaryPanelOpen] = useState<boolean>(false);
+  const [summaryLoading, setSummaryLoading] = useState<boolean>(false);
+  const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [activeSummary, setActiveSummary] = useState<NewsletterSummaryResult | null>(null);
+
   const sections = useMemo(() => extractNewsletterSections(newsletter), [newsletter]);
+  const summarySegments = useMemo<SummarySpeechSegment[]>(
+    () => (activeSummary ? buildSummarySpeechSegments(activeSummary) : []),
+    [activeSummary]
+  );
+  const readingTimeLabel = useMemo(
+    () => formatNewsletterReadingTime(estimateNewsletterReadingMinutes(newsletter)),
+    [newsletter]
+  );
+
+  useEffect(() => {
+    setListenLanguage(defaultLanguage);
+  }, [defaultLanguage]);
 
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playbackRunIdRef = useRef<number>(0);
@@ -67,6 +104,7 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
   const playbackModeRef = useRef<'ai' | 'browser' | null>(null);
   const activeTranslatedSectionsRef = useRef<string[]>([]);
   const activeLangRef = useRef<LanguageCode>(listenLanguage);
+  const activeModeRef = useRef<AudioPlaybackMode>(activeAudioMode);
   const currentIndexRef = useRef<number>(0);
 
   const translationCacheRef = useRef<Map<string, string[]>>(new Map());
@@ -101,6 +139,7 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
       abortControllerRef.current = null;
     }
     cleanupCurrentAudioElement();
+    setSummaryLoading(false);
     setPlaybackStatus('idle');
     setActiveSectionIndex(null);
     setStatusMessage('');
@@ -118,6 +157,11 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
   // Reset cleanly when switching newsletters or unmounting
   useEffect(() => {
     stopPlayback();
+    setSummaryPanelOpen(false);
+    setSummaryError(null);
+    setActiveSummary(null);
+    setActiveAudioMode('full');
+    activeModeRef.current = 'full';
     return () => {
       stopPlayback();
     };
@@ -134,9 +178,11 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
       text: string,
       lang: LanguageCode,
       sectionIndex: number,
+      mode: AudioPlaybackMode,
+      cacheSalt: string,
       signal?: AbortSignal
     ): Promise<string> => {
-      const cacheKey = `${newsletter.id}::${lang}::${sectionIndex}`;
+      const cacheKey = `${newsletter.id}::${mode}::${cacheSalt}::${lang}::${sectionIndex}`;
       const existing = audioUrlCacheRef.current.get(cacheKey);
       if (existing) return existing;
 
@@ -145,7 +191,16 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
 
       const request = fetchNewsletterSectionAudioBlobUrl(text, lang, signal)
         .then((url) => {
-          audioUrlCacheRef.current.set(cacheKey, url);
+          const cache = audioUrlCacheRef.current;
+          if (!cache.has(cacheKey) && cache.size >= 30) {
+            const oldestKey = cache.keys().next().value;
+            if (oldestKey !== undefined) {
+              const oldestUrl = cache.get(oldestKey);
+              if (oldestUrl) URL.revokeObjectURL(oldestUrl);
+              cache.delete(oldestKey);
+            }
+          }
+          cache.set(cacheKey, url);
           pendingAudioRequestsRef.current.delete(cacheKey);
           return url;
         })
@@ -166,6 +221,8 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
       sectionIndex: number,
       translatedTexts: string[],
       lang: LanguageCode,
+      mode: AudioPlaybackMode,
+      cacheSalt: string,
       signal: AbortSignal
     ) => {
       if (playbackRunIdRef.current !== runId) return;
@@ -182,22 +239,42 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
       setActiveSectionIndex(sectionIndex);
       const sectionText = translatedTexts[sectionIndex] ?? '';
       if (!sectionText.trim()) {
-        await playSectionAtIndex(runId, sectionIndex + 1, translatedTexts, lang, signal);
+        await playSectionAtIndex(
+          runId,
+          sectionIndex + 1,
+          translatedTexts,
+          lang,
+          mode,
+          cacheSalt,
+          signal
+        );
         return;
       }
 
       const langShort =
         SUPPORTED_LANGUAGES.find((l) => l.code === lang)?.name ?? 'Selected language';
+      const modeLabel = mode === 'summary' ? 'AI Summary' : 'newsletter';
 
-      const cacheKey = `${newsletter.id}::${lang}::${sectionIndex}`;
+      const cacheKey = `${newsletter.id}::${mode}::${cacheSalt}::${lang}::${sectionIndex}`;
       const hasCachedAudio = audioUrlCacheRef.current.has(cacheKey);
       if (!hasCachedAudio && !isNewsletterTtsInCooldown()) {
         setPlaybackStatus('loading');
-        setStatusMessage(`Preparing ${langShort} voice for section ${sectionIndex + 1}...`);
+        setStatusMessage(
+          mode === 'summary'
+            ? `Preparing ${langShort} voice for summary part ${sectionIndex + 1}...`
+            : `Preparing ${langShort} voice for section ${sectionIndex + 1}...`
+        );
       }
 
       try {
-        const audioUrl = await getOrFetchSectionAudioUrl(sectionText, lang, sectionIndex, signal);
+        const audioUrl = await getOrFetchSectionAudioUrl(
+          sectionText,
+          lang,
+          sectionIndex,
+          mode,
+          cacheSalt,
+          signal
+        );
         if (playbackRunIdRef.current !== runId || signal.aborted) return;
 
         cleanupCurrentAudioElement();
@@ -209,17 +286,30 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
 
         audio.onended = () => {
           if (playbackRunIdRef.current !== runId) return;
-          void playSectionAtIndex(runId, sectionIndex + 1, translatedTexts, lang, signal);
+          void playSectionAtIndex(
+            runId,
+            sectionIndex + 1,
+            translatedTexts,
+            lang,
+            mode,
+            cacheSalt,
+            signal
+          );
         };
 
         audio.onerror = () => {
           if (playbackRunIdRef.current !== runId) return;
-          setAudioError('Audio playback hit an error on this section.');
-          stopPlayback();
+          setAudioError(`Audio playback hit an error on this ${modeLabel} section.`);
+          cleanupCurrentAudioElement();
+          setPlaybackStatus('idle');
+          setActiveSectionIndex(null);
+          setStatusMessage('');
         };
 
         setPlaybackStatus('playing');
-        setStatusMessage(`Playing in ${langShort}`);
+        setStatusMessage(
+          mode === 'summary' ? `Playing AI Summary in ${langShort}` : `Playing in ${langShort}`
+        );
         await audio.play();
       } catch (err) {
         if (playbackRunIdRef.current !== runId || signal.aborted) return;
@@ -231,7 +321,11 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
         cleanupCurrentAudioElement();
         playbackModeRef.current = 'browser';
         setPlaybackStatus('playing');
-        setStatusMessage(`Playing in ${langShort} (device voice)`);
+        setStatusMessage(
+          mode === 'summary'
+            ? `Playing AI Summary in ${langShort} (device voice)`
+            : `Playing in ${langShort} (device voice)`
+        );
 
         const started = speakSectionViaBrowserFallback({
           text: sectionText,
@@ -239,7 +333,15 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
           speechRate: playbackRateRef.current,
           onEnd: () => {
             if (playbackRunIdRef.current !== runId) return;
-            void playSectionAtIndex(runId, sectionIndex + 1, translatedTexts, lang, signal);
+            void playSectionAtIndex(
+              runId,
+              sectionIndex + 1,
+              translatedTexts,
+              lang,
+              mode,
+              cacheSalt,
+              signal
+            );
           },
           onError: () => {
             if (playbackRunIdRef.current !== runId) return;
@@ -248,7 +350,10 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
                 ? 'Free-tier Gemini AI voice limit reached and no device speech voices are available. Add a billing-enabled API key in Settings > Secrets or try again later.'
                 : 'Voice playback is not available in this browser.'
             );
-            stopPlayback();
+            cleanupCurrentAudioElement();
+            setPlaybackStatus('idle');
+            setActiveSectionIndex(null);
+            setStatusMessage('');
           },
         });
 
@@ -258,11 +363,14 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
               ? 'Free-tier Gemini AI voice limit reached and device voice is unsupported here. Add a billing-enabled API key in Settings > Secrets.'
               : 'Voice playback could not be started on this device.'
           );
-          stopPlayback();
+          cleanupCurrentAudioElement();
+          setPlaybackStatus('idle');
+          setActiveSectionIndex(null);
+          setStatusMessage('');
         }
       }
     },
-    [cleanupCurrentAudioElement, getOrFetchSectionAudioUrl, newsletter.id, stopPlayback]
+    [cleanupCurrentAudioElement, getOrFetchSectionAudioUrl, newsletter.id]
   );
 
   const startListening = useCallback(
@@ -272,6 +380,7 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
         return;
       }
 
+      unlockAudioPlayback();
       const runId = playbackRunIdRef.current + 1;
       playbackRunIdRef.current = runId;
 
@@ -282,6 +391,9 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
       abortControllerRef.current = controller;
 
       cleanupCurrentAudioElement();
+      setSummaryLoading(false);
+      setActiveAudioMode('full');
+      activeModeRef.current = 'full';
       setAudioError(null);
       setPlaybackStatus('loading');
       const safeStartIdx = Math.max(0, Math.min(startFromIndex, sections.length - 1));
@@ -323,9 +435,104 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
       }
 
       activeTranslatedSectionsRef.current = translatedTexts;
-      await playSectionAtIndex(runId, safeStartIdx, translatedTexts, targetLang, controller.signal);
+      await playSectionAtIndex(
+        runId,
+        safeStartIdx,
+        translatedTexts,
+        targetLang,
+        'full',
+        'full',
+        controller.signal
+      );
     },
     [cleanupCurrentAudioElement, newsletter.id, playSectionAtIndex, sections]
+  );
+
+  const startAiSummary = useCallback(
+    async (targetLang: LanguageCode, options?: { forceRegenerate?: boolean }) => {
+      if (sections.length === 0 && !newsletter.subject.trim()) {
+        setSummaryPanelOpen(true);
+        setSummaryError('No readable content found in this newsletter.');
+        return;
+      }
+
+      unlockAudioPlayback();
+      const runId = playbackRunIdRef.current + 1;
+      playbackRunIdRef.current = runId;
+
+      if (abortControllerRef.current) {
+        abortControllerRef.current.abort();
+      }
+      const controller = new AbortController();
+      abortControllerRef.current = controller;
+
+      cleanupCurrentAudioElement();
+      setActiveAudioMode('summary');
+      activeModeRef.current = 'summary';
+      setSummaryPanelOpen(true);
+      setSummaryError(null);
+      setAudioError(null);
+      setActiveSectionIndex(null);
+      currentIndexRef.current = 0;
+      activeLangRef.current = targetLang;
+
+      const langName = SUPPORTED_LANGUAGES.find((l) => l.code === targetLang)?.name ?? 'Hinglish';
+      const cached = options?.forceRegenerate
+        ? null
+        : getCachedNewsletterSummary(newsletter, targetLang, userScope);
+
+      if (!cached) {
+        setSummaryLoading(true);
+        setPlaybackStatus('loading');
+        setStatusMessage(`Generating ${langName} AI Summary...`);
+      }
+
+      try {
+        const { summary } = await getOrGenerateNewsletterSummary({
+          newsletter,
+          language: targetLang,
+          userScope,
+          forceRegenerate: options?.forceRegenerate,
+          signal: controller.signal,
+        });
+        if (playbackRunIdRef.current !== runId || controller.signal.aborted) return;
+
+        setSummaryLoading(false);
+        setActiveSummary(summary);
+
+        const segments = buildSummarySpeechSegments(summary);
+        const segmentTexts = segments.map((seg) => seg.text);
+        if (segmentTexts.length === 0) {
+          setPlaybackStatus('idle');
+          setStatusMessage('');
+          return;
+        }
+
+        activeTranslatedSectionsRef.current = segmentTexts;
+        await playSectionAtIndex(
+          runId,
+          0,
+          segmentTexts,
+          targetLang,
+          'summary',
+          summary.generatedAtIso,
+          controller.signal
+        );
+      } catch (err) {
+        if (playbackRunIdRef.current !== runId || controller.signal.aborted) return;
+        if (err instanceof DOMException && err.name === 'AbortError') return;
+        setSummaryLoading(false);
+        setPlaybackStatus('idle');
+        setActiveSectionIndex(null);
+        setStatusMessage('');
+        setSummaryError(
+          err instanceof Error
+            ? err.message
+            : 'Unable to generate AI Summary right now. Please try again.'
+        );
+      }
+    },
+    [cleanupCurrentAudioElement, newsletter, playSectionAtIndex, sections.length, userScope]
   );
 
   const handlePauseOrResume = () => {
@@ -338,29 +545,47 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
       setPlaybackStatus('paused');
       const langShort =
         SUPPORTED_LANGUAGES.find((l) => l.code === activeLangRef.current)?.name ?? 'Audio';
-      setStatusMessage(`Paused · ${langShort}`);
+      setStatusMessage(
+        activeModeRef.current === 'summary'
+          ? `Paused · AI Summary (${langShort})`
+          : `Paused · ${langShort}`
+      );
       return;
     }
 
     if (playbackStatus === 'paused') {
+      unlockAudioPlayback();
       if (playbackModeRef.current === 'ai' && audioRef.current) {
         audioRef.current.playbackRate = playbackRateRef.current;
         setPlaybackStatus('playing');
         const langShort =
           SUPPORTED_LANGUAGES.find((l) => l.code === activeLangRef.current)?.name ?? 'Audio';
-        setStatusMessage(`Playing in ${langShort}`);
+        setStatusMessage(
+          activeModeRef.current === 'summary'
+            ? `Playing AI Summary in ${langShort}`
+            : `Playing in ${langShort}`
+        );
         void audioRef.current.play().catch(() => {
           setAudioError('Unable to resume audio playback.');
-          stopPlayback();
+          cleanupCurrentAudioElement();
+          setPlaybackStatus('idle');
+          setActiveSectionIndex(null);
+          setStatusMessage('');
         });
       } else {
         const runId = playbackRunIdRef.current;
         const signal = abortControllerRef.current?.signal ?? new AbortController().signal;
+        const salt =
+          activeModeRef.current === 'summary'
+            ? (activeSummary?.generatedAtIso ?? 'summary')
+            : 'full';
         void playSectionAtIndex(
           runId,
           currentIndexRef.current,
           activeTranslatedSectionsRef.current,
           activeLangRef.current,
+          activeModeRef.current,
+          salt,
           signal
         );
       }
@@ -369,8 +594,21 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
 
   const handleLanguageChange = (nextLang: LanguageCode) => {
     setListenLanguage(nextLang);
+    onChangeLanguage?.(nextLang);
     if (playbackStatus !== 'idle') {
-      void startListening(nextLang, currentIndexRef.current);
+      if (activeModeRef.current === 'summary') {
+        void startAiSummary(nextLang);
+      } else {
+        void startListening(nextLang, currentIndexRef.current);
+      }
+      return;
+    }
+    if (summaryPanelOpen) {
+      const cachedNext = getCachedNewsletterSummary(newsletter, nextLang, userScope);
+      if (cachedNext) {
+        setActiveSummary(cachedNext);
+        setSummaryError(null);
+      }
     }
   };
 
@@ -385,16 +623,36 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
   };
 
   const activeBodyBlockIndex =
-    activeSectionIndex !== null && sections[activeSectionIndex]?.kind === 'body'
+    activeAudioMode === 'full' &&
+    activeSectionIndex !== null &&
+    sections[activeSectionIndex]?.kind === 'body'
       ? sections[activeSectionIndex].bodyBlockIndex
       : null;
 
   const isSubjectHighlighted =
-    activeSectionIndex !== null && sections[activeSectionIndex]?.kind === 'subject';
+    activeAudioMode === 'full' &&
+    activeSectionIndex !== null &&
+    sections[activeSectionIndex]?.kind === 'subject';
+
+  const activeSummarySectionIndex =
+    activeAudioMode === 'summary' &&
+    playbackStatus !== 'idle' &&
+    activeSectionIndex !== null
+      ? (summarySegments[activeSectionIndex]?.sectionIndex ?? null)
+      : null;
+
+  const isSummaryHeadlineHighlighted =
+    activeAudioMode === 'summary' &&
+    playbackStatus !== 'idle' &&
+    activeSectionIndex !== null &&
+    summarySegments[activeSectionIndex]?.sectionIndex === null;
+
+  const totalPlaybackParts =
+    activeAudioMode === 'summary' ? summarySegments.length : sections.length;
 
   const progressPercent =
-    activeSectionIndex !== null && sections.length > 0
-      ? Math.round(((activeSectionIndex + 1) / sections.length) * 100)
+    activeSectionIndex !== null && totalPlaybackParts > 0
+      ? Math.round(((activeSectionIndex + 1) / totalPlaybackParts) * 100)
       : 0;
 
   return (
@@ -444,6 +702,11 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
                 Received {newsletter.dateLabel} at {newsletter.timeLabel}
               </span>
             </span>
+            <span aria-hidden="true">·</span>
+            <span className="inline-flex items-center gap-1.5">
+              <Clock className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{readingTimeLabel}</span>
+            </span>
             {newsletter.sourceAccountEmail && (
               <>
                 <span aria-hidden="true">·</span>
@@ -454,7 +717,7 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
             )}
           </p>
 
-          {/* Voice Listening Action & Language Selector */}
+          {/* Voice Listening Action, AI Summary & Language Selector */}
           <div className="pt-1 flex flex-wrap items-center gap-3">
             <button
               type="button"
@@ -463,12 +726,27 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
               aria-label="Listen to Newsletter"
               className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-sm sm:text-base font-bold inline-flex items-center gap-2 transition-colors shadow-sm"
             >
-              {playbackStatus === 'loading' ? (
+              {playbackStatus === 'loading' && activeAudioMode === 'full' ? (
                 <Loader2 className="w-5 h-5 animate-spin shrink-0" />
               ) : (
                 <Volume2 className="w-5 h-5 shrink-0" />
               )}
               <span>Listen to Newsletter</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void startAiSummary(listenLanguage)}
+              disabled={sections.length === 0 && !newsletter.subject.trim()}
+              aria-label="AI Summary"
+              className="min-h-[44px] px-5 py-2.5 rounded-2xl bg-amber-50 hover:bg-amber-100 border border-amber-300 disabled:opacity-50 text-amber-950 text-sm sm:text-base font-bold inline-flex items-center gap-2 transition-colors shadow-sm"
+            >
+              {summaryLoading || (playbackStatus === 'loading' && activeAudioMode === 'summary') ? (
+                <Loader2 className="w-5 h-5 animate-spin text-amber-800 shrink-0" />
+              ) : (
+                <Sparkles className="w-5 h-5 text-amber-700 shrink-0" />
+              )}
+              <span>AI Summary</span>
             </button>
 
             <div className="flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-2xl px-3 py-1.5 min-h-[44px]">
@@ -494,7 +772,7 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
             </div>
           </div>
 
-          {/* Audio Controls Bar (shown once playback starts) */}
+          {/* Audio Controls Bar (shown once playback starts — shared for Full & AI Summary) */}
           {playbackStatus !== 'idle' && (
             <section
               aria-label="Newsletter audio playback controls"
@@ -510,9 +788,12 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
                   )}
                   <span>{statusMessage || 'Playing newsletter'}</span>
                 </div>
-                <span className="text-xs sm:text-sm font-bold text-teal-800 tabular-nums">
-                  Section {(activeSectionIndex ?? 0) + 1} of {sections.length}
-                </span>
+                {totalPlaybackParts > 0 && (
+                  <span className="text-xs sm:text-sm font-bold text-teal-800 tabular-nums">
+                    {activeAudioMode === 'summary' ? 'Summary part' : 'Section'}{' '}
+                    {(activeSectionIndex ?? 0) + 1} of {totalPlaybackParts}
+                  </span>
+                )}
               </div>
 
               {/* Progress Bar */}
@@ -608,6 +889,112 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
                   {audioError}
                 </p>
               )}
+            </section>
+          )}
+
+          {/* AI Summary Card (shown when user requests AI Summary; keeps original newsletter intact below) */}
+          {summaryPanelOpen && (
+            <section
+              aria-label="AI Newsletter Summary"
+              className="mt-2 p-4 sm:p-5 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-amber-200/70">
+                <div className="flex flex-wrap items-center gap-2">
+                  <Sparkles className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+                  <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                    AI Summary
+                  </h3>
+                  <span className="text-xs font-semibold text-slate-600">
+                    · {getLanguageDisplayLabel(activeSummary?.language ?? listenLanguage)}
+                  </span>
+                  {activeSummary && (
+                    <span className="text-xs font-semibold text-amber-900 tabular-nums">
+                      · {formatSummaryListenTime(activeSummary.estimatedListenSeconds)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {activeSummary && !summaryLoading && (
+                    <button
+                      type="button"
+                      onClick={() => void startAiSummary(listenLanguage, { forceRegenerate: true })}
+                      className="min-h-[34px] px-2.5 rounded-xl bg-white hover:bg-amber-100/70 border border-amber-200 text-xs font-bold text-slate-800 inline-flex items-center gap-1.5 transition-colors"
+                      title="Generate a fresh summary"
+                    >
+                      <RotateCw className="w-3.5 h-3.5" />
+                      <span>Regenerate</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeAudioMode === 'summary') {
+                        stopPlayback();
+                      }
+                      setSummaryPanelOpen(false);
+                    }}
+                    aria-label="Close AI Summary"
+                    className="min-h-[34px] min-w-[34px] rounded-xl hover:bg-amber-100 text-slate-600 flex items-center justify-center transition-colors"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+
+              {summaryLoading ? (
+                <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-700 py-1">
+                  <Loader2 className="w-4 h-4 animate-spin text-amber-700 shrink-0" />
+                  <span>Analysing newsletter and preparing your concise summary...</span>
+                </div>
+              ) : summaryError ? (
+                <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 space-y-2.5">
+                  <p className="text-sm font-semibold text-rose-900">{summaryError}</p>
+                  <button
+                    type="button"
+                    onClick={() => void startAiSummary(listenLanguage, { forceRegenerate: true })}
+                    className="min-h-[38px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <RotateCw className="w-3.5 h-3.5" />
+                    <span>Retry Summary</span>
+                  </button>
+                </div>
+              ) : activeSummary ? (
+                <div className="space-y-3 text-slate-800">
+                  <p
+                    className={`text-sm sm:text-base font-bold text-slate-900 leading-relaxed transition-colors ${
+                      isSummaryHeadlineHighlighted
+                        ? 'bg-white ring-2 ring-amber-400 rounded-xl px-2.5 py-1.5 -mx-2.5'
+                        : ''
+                    }`}
+                  >
+                    {activeSummary.headline}
+                  </p>
+
+                  {activeSummary.sections.map((sec, idx) => {
+                    const isHighlighted = activeSummarySectionIndex === idx;
+                    return (
+                      <div
+                        key={idx}
+                        className={`space-y-1 transition-colors ${
+                          isHighlighted
+                            ? 'bg-white ring-2 ring-amber-400 rounded-xl px-2.5 py-2 -mx-2.5'
+                            : ''
+                        }`}
+                      >
+                        {sec.heading && (
+                          <h4 className="text-xs sm:text-sm font-extrabold text-amber-950 uppercase tracking-wide">
+                            {sec.heading}
+                          </h4>
+                        )}
+                        <p className="text-sm sm:text-base text-slate-800 leading-relaxed">
+                          {sec.content}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : null}
             </section>
           )}
         </header>

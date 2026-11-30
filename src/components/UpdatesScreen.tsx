@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertTriangle,
   ChevronRight,
@@ -16,15 +16,19 @@ interface UpdatesScreenProps {
   onAskFollowUp: (message: VaaniMessage) => void;
 }
 
-export const UpdatesScreen: React.FC<UpdatesScreenProps> = ({
+export const UpdatesScreen: React.FC<UpdatesScreenProps> = React.memo(({
   messages,
   language,
   speechRate,
   onOpenMessage,
   onAskFollowUp,
 }) => {
-  const importantItems = messages.filter(
-    (m) => m.importance === 'urgent' || m.importance === 'important'
+  const importantItems = useMemo(
+    () =>
+      messages.filter(
+        (m) => m.importance === 'urgent' || m.importance === 'important'
+      ),
+    [messages]
   );
 
   const getSimpleText = (msg: VaaniMessage) => {
@@ -118,4 +122,4 @@ export const UpdatesScreen: React.FC<UpdatesScreenProps> = ({
       </div>
     </div>
   );
-};
+});

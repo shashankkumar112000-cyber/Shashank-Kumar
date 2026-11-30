@@ -1,11 +1,16 @@
 import React, { useState } from 'react';
 import { Mic, Send, Volume2 } from 'lucide-react';
 import type {
+  AutoPayMandate,
   ConversationSession,
   DeadlineTask,
+  FinanceReminderRecord,
   LanguageCode,
   MessageWatchAlert,
   MessageWatchEvent,
+  MobileRechargeRecord,
+  PaymentOfferRecord,
+  PaymentTransaction,
   VaaniMessage,
 } from '../types/vaani';
 import { askAssistant, type AssistantResponse } from '../services/assistantClient';
@@ -19,6 +24,11 @@ interface ConversationDetailScreenProps {
   deadlines: DeadlineTask[];
   watchAlerts?: MessageWatchAlert[];
   watchEvents?: MessageWatchEvent[];
+  transactions?: PaymentTransaction[];
+  autoPayMandates?: AutoPayMandate[];
+  mobileRecharges?: MobileRechargeRecord[];
+  paymentOffers?: PaymentOfferRecord[];
+  financeReminders?: FinanceReminderRecord[];
   onContinueByVoice: (conversation: ConversationSession) => void;
   onAppendTurns: (
     conversationId: string,
@@ -36,6 +46,11 @@ export const ConversationDetailScreen: React.FC<ConversationDetailScreenProps> =
   deadlines,
   watchAlerts,
   watchEvents,
+  transactions,
+  autoPayMandates,
+  mobileRecharges,
+  paymentOffers,
+  financeReminders,
   onContinueByVoice,
   onAppendTurns,
   onOpenMessage,
@@ -57,6 +72,11 @@ export const ConversationDetailScreen: React.FC<ConversationDetailScreenProps> =
       deadlines,
       watchAlerts,
       watchEvents,
+      transactions,
+      autoPayMandates,
+      mobileRecharges,
+      paymentOffers,
+      financeReminders,
       history: conversation.turns,
       focusedMessageId: conversation.contextMessageId,
     });

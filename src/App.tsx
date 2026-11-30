@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -17,31 +17,44 @@ import {
 import type {
   AudioDigestItem,
   AudioDigestPreferences,
+  AuthConfigStatus,
+  AutoPayMandate,
+  AutoPayNotificationSettings,
   ConnectedGmailAccount,
   ConversationSession,
   CustomTracker,
   DeadlineStatus,
   DeadlineTask,
   DetectedNotificationTransaction,
+  FinanceReminderRecord,
   GmailConnectionMode,
   IncomingPaymentNotificationPayload,
+  IngestedFinanceMessage,
   LanguageCode,
   MessageCategory,
+  MessageHomeVisibilityState,
   MessageWatchAlert,
   MessageWatchEvent,
   MessageWatchPreferences,
+  MobileRechargeRecord,
   NavEntry,
   NewsletterItem,
+  OfferBoxItem,
   OfferCategory,
   OfferDateFilter,
   PaymentAppId,
+  PaymentOfferRecord,
   ScreenName,
   SmartExpenseTrackingState,
   SmsConnectionMode,
   VaaniMessage,
+  VaaniSessionInfo,
+  VerifiedMobileInfo,
 } from './types/vaani';
 import {
+  DEMO_CASHBACK_OFFER_MESSAGES,
   DEMO_MESSAGES,
+  DEMO_PAYMENT_SMS,
   INITIAL_CONVERSATIONS,
   INITIAL_DEADLINES,
   SUPPORTED_LANGUAGES,
@@ -57,20 +70,91 @@ import {
   subscribeAuthUser,
 } from './services/firebaseAuth';
 import {
+  BackendAuthError,
+  disconnectBackendGmailAccount,
+  disconnectMobileNumber,
+  fetchAuthConfigStatus,
+  fetchAuthSession,
+  fetchBackendGmailNewsletters,
+  logoutVaaniSession,
+  sendMobileOtp,
+  startGoogleOAuthPopup,
+  syncBackendGmailAccount,
+  verifyMobileOtp,
+} from './services/authClient';
+import {
+  isFirestoreSessionReady,
+  saveAutoPaySettingsToFirestore,
+  saveSmartExpenseConfigToFirestore,
+  saveUserPreferencesToFirestore,
+  subscribeAutoPayMandates,
+  subscribeAutoPaySettings,
+  subscribeCustomTrackers,
+  subscribeGmailAccounts,
+  subscribeMobileRecharges,
+  subscribePaymentOffers,
+  subscribeSmartExpenseConfig,
+  subscribeSmartExpenses,
+  subscribeUserPreferences,
+  subscribeWatchAlerts,
+  syncAutoPayMandatesToFirestore,
+  syncCustomTrackersToFirestore,
+  syncGmailAccountsToFirestore,
+  syncMobileRechargesToFirestore,
+  syncPaymentOffersToFirestore,
+  syncSmartExpensesToFirestore,
+  syncUserPrivateProfile,
+  syncWatchAlertsToFirestore,
+} from './services/firestoreService';
+import {
+  DEFAULT_PINNED_HOME_MESSAGE_ID,
+  getDefaultAutoPaySettings,
   getUserStorageScope,
   loadAudioDigestPlayedIdsForUser,
   loadAudioDigestPrefsForUser,
+  loadAutoPaySettingsForUser,
   loadConnectedGmailAccounts,
+  loadDeletedMessageIdsForUser,
+  loadDismissedFinanceReminderKeysForUser,
   loadHiddenFeaturesForUser,
+  loadHiddenOfferIdsForUser,
+  loadIngestedFinanceMessagesForUser,
+  loadManualSpamIdsForUser,
   loadPinnedHomeMessageIdForUser,
+  loadReadNewsletterIdsForUser,
+  loadRestoredNonSpamIdsForUser,
+  loadSavedMessageIdsForUser,
   loadSmartExpenseStateForUser,
+  loadStoredAutoPayMandatesForUser,
+  loadStoredMobileRechargesForUser,
+  loadStoredPaymentOffersForUser,
   saveAudioDigestPlayedIdsForUser,
   saveAudioDigestPrefsForUser,
+  saveAutoPaySettingsForUser,
   saveConnectedGmailAccounts,
+  saveDeletedMessageIdsForUser,
+  saveDismissedFinanceReminderKeysForUser,
   saveHiddenFeaturesForUser,
+  saveHiddenOfferIdsForUser,
+  saveIngestedFinanceMessagesForUser,
+  saveManualSpamIdsForUser,
   savePinnedHomeMessageIdForUser,
+  saveReadNewsletterIdsForUser,
+  saveRestoredNonSpamIdsForUser,
+  saveSavedMessageIdsForUser,
   saveSmartExpenseStateForUser,
+  saveStoredAutoPayMandatesForUser,
+  saveStoredMobileRechargesForUser,
+  saveStoredPaymentOffersForUser,
 } from './services/userStorage';
+import {
+  classifyMessageSpam,
+  type SpamClassificationResult,
+} from './services/spamClassifier';
+import {
+  SPONSORED_LOCAL_BUSINESSES,
+  VATIKA_SITAMARHI_BUSINESS,
+} from './data/sponsoredLocalData';
 import {
   drainQueuedAndroidPaymentNotifications,
   getAndroidNotificationRuntimeStatus,
@@ -78,7 +162,27 @@ import {
   syncConnectedAppsToAndroidBridge,
   type AndroidNotificationRuntimeStatus,
 } from './services/androidNotificationBridge';
-import { parsePaymentNotification } from './services/paymentNotificationParser';
+import { detectPaymentApp, parsePaymentNotification } from './services/paymentNotificationParser';
+import { extractPaymentTransactions } from './services/moneyParser';
+import {
+  computeFinanceReminders,
+  extractAutoPayAndRechargeRecords,
+  getLocalTodayIso,
+  mergeStoredAndExtractedMandates,
+  mergeStoredAndExtractedRecharges,
+} from './services/autopayRechargeParser';
+import {
+  extractPaymentOffers,
+  mergeStoredAndExtractedPaymentOffers,
+} from './services/cashbackOfferParser';
+import {
+  dismissFinanceReminderOnBackend,
+  fetchBackendFinanceState,
+  parseFinanceMessageWithBackend,
+  restoreFinanceReminderOnBackend,
+  saveAutoPaySettingsToBackend,
+  syncFinanceRecordsToBackend,
+} from './services/financeClient';
 import {
   GmailAuthError,
   fetchLiveGmailMessages,
@@ -105,38 +209,155 @@ import {
   extractDeadlineFromIncomingMessage,
   triggerWatchNotification,
 } from './services/messageWatchEngine';
-import { VoiceAssistantModal } from './components/VoiceAssistantModal';
 import { HomeScreen } from './components/HomeScreen';
-import { MessagesScreen } from './components/MessagesScreen';
-import { MessageDetailScreen } from './components/MessageDetailScreen';
-import { DeadlinesScreen } from './components/DeadlinesScreen';
-import { UpdatesScreen } from './components/UpdatesScreen';
-import { HistoryScreen } from './components/HistoryScreen';
-import { ConversationDetailScreen } from './components/ConversationDetailScreen';
-import { LanguageSettingsScreen } from './components/LanguageSettingsScreen';
-import { ConnectedAccountsScreen } from './components/ConnectedAccountsScreen';
-import { MoneySummaryScreen } from './components/MoneySummaryScreen';
-import { CustomSpaceScreen } from './components/CustomSpaceScreen';
-import { MessageWatchScreen } from './components/MessageWatchScreen';
-import { MessageWatchArrivalModal } from './components/MessageWatchArrivalModal';
-import { FamilyConnectScreen } from './components/FamilyConnectScreen';
-import {
-  NewsletterScreen,
-  type NewsletterDatePreset,
-} from './components/NewsletterScreen';
-import { NewsletterDetailScreen } from './components/NewsletterDetailScreen';
+import type { NewsletterDatePreset } from './components/NewsletterScreen';
 import { fetchLiveGmailNewsletters } from './services/newsletterClient';
-import { getDemoNewsletters } from './data/demoNewsletters';
-import { OfferBoxScreen } from './components/OfferBoxScreen';
-import { OfferBoxDetailScreen } from './components/OfferBoxDetailScreen';
-import { getDemoOffers } from './data/demoOffers';
 import { extractOffersFromAuthorizedMessages } from './services/offerExtractor';
-import { HiddenFeaturesScreen } from './components/HiddenFeaturesScreen';
-import { AudioDigestSettingsModal } from './components/AudioDigestSettingsModal';
 import {
   AudioDigestPlayerBar,
   type AudioDigestStatus,
 } from './components/AudioDigestPlayerBar';
+import { VaaniSetuLogo } from './components/VaaniSetuLogo';
+
+const VoiceAssistantModal = lazy(() =>
+  import('./components/VoiceAssistantModal').then((m) => ({
+    default: m.VoiceAssistantModal,
+  }))
+);
+const MessagesScreen = lazy(() =>
+  import('./components/MessagesScreen').then((m) => ({
+    default: m.MessagesScreen,
+  }))
+);
+const MessageDetailScreen = lazy(() =>
+  import('./components/MessageDetailScreen').then((m) => ({
+    default: m.MessageDetailScreen,
+  }))
+);
+const DeadlinesScreen = lazy(() =>
+  import('./components/DeadlinesScreen').then((m) => ({
+    default: m.DeadlinesScreen,
+  }))
+);
+const UpdatesScreen = lazy(() =>
+  import('./components/UpdatesScreen').then((m) => ({
+    default: m.UpdatesScreen,
+  }))
+);
+const HistoryScreen = lazy(() =>
+  import('./components/HistoryScreen').then((m) => ({
+    default: m.HistoryScreen,
+  }))
+);
+const ConversationDetailScreen = lazy(() =>
+  import('./components/ConversationDetailScreen').then((m) => ({
+    default: m.ConversationDetailScreen,
+  }))
+);
+const LanguageSettingsScreen = lazy(() =>
+  import('./components/LanguageSettingsScreen').then((m) => ({
+    default: m.LanguageSettingsScreen,
+  }))
+);
+const ConnectedAccountsScreen = lazy(() =>
+  import('./components/ConnectedAccountsScreen').then((m) => ({
+    default: m.ConnectedAccountsScreen,
+  }))
+);
+const MoneySummaryScreen = lazy(() =>
+  import('./components/MoneySummaryScreen').then((m) => ({
+    default: m.MoneySummaryScreen,
+  }))
+);
+const CustomSpaceScreen = lazy(() =>
+  import('./components/CustomSpaceScreen').then((m) => ({
+    default: m.CustomSpaceScreen,
+  }))
+);
+const MessageWatchScreen = lazy(() =>
+  import('./components/MessageWatchScreen').then((m) => ({
+    default: m.MessageWatchScreen,
+  }))
+);
+const MessageWatchArrivalModal = lazy(() =>
+  import('./components/MessageWatchArrivalModal').then((m) => ({
+    default: m.MessageWatchArrivalModal,
+  }))
+);
+const FamilyConnectScreen = lazy(() =>
+  import('./components/FamilyConnectScreen').then((m) => ({
+    default: m.FamilyConnectScreen,
+  }))
+);
+const NewsletterScreen = lazy(() =>
+  import('./components/NewsletterScreen').then((m) => ({
+    default: m.NewsletterScreen,
+  }))
+);
+const NewsletterDetailScreen = lazy(() =>
+  import('./components/NewsletterDetailScreen').then((m) => ({
+    default: m.NewsletterDetailScreen,
+  }))
+);
+const OfferBoxScreen = lazy(() =>
+  import('./components/OfferBoxScreen').then((m) => ({
+    default: m.OfferBoxScreen,
+  }))
+);
+const OfferBoxDetailScreen = lazy(() =>
+  import('./components/OfferBoxDetailScreen').then((m) => ({
+    default: m.OfferBoxDetailScreen,
+  }))
+);
+const HiddenFeaturesScreen = lazy(() =>
+  import('./components/HiddenFeaturesScreen').then((m) => ({
+    default: m.HiddenFeaturesScreen,
+  }))
+);
+const SavedMessagesScreen = lazy(() =>
+  import('./components/SavedMessagesScreen').then((m) => ({
+    default: m.SavedMessagesScreen,
+  }))
+);
+const SpamMessagesScreen = lazy(() =>
+  import('./components/SpamMessagesScreen').then((m) => ({
+    default: m.SpamMessagesScreen,
+  }))
+);
+const SponsoredStoreScreen = lazy(() =>
+  import('./components/SponsoredStoreScreen').then((m) => ({
+    default: m.SponsoredStoreScreen,
+  }))
+);
+const AudioDigestSettingsModal = lazy(() =>
+  import('./components/AudioDigestSettingsModal').then((m) => ({
+    default: m.AudioDigestSettingsModal,
+  }))
+);
+
+let cachedDemoNewslettersPromise: Promise<NewsletterItem[]> | null = null;
+function loadDemoNewslettersLazy(): Promise<NewsletterItem[]> {
+  if (!cachedDemoNewslettersPromise) {
+    cachedDemoNewslettersPromise = import('./data/demoNewsletters').then((m) =>
+      m.getDemoNewsletters()
+    );
+  }
+  return cachedDemoNewslettersPromise;
+}
+
+let cachedDemoOffersPromise: Promise<OfferBoxItem[]> | null = null;
+function loadDemoOffersLazy(): Promise<OfferBoxItem[]> {
+  if (!cachedDemoOffersPromise) {
+    cachedDemoOffersPromise = import('./data/demoOffers').then((m) => m.getDemoOffers());
+  }
+  return cachedDemoOffersPromise;
+}
+
+const ScreenSuspenseFallback: React.FC = () => (
+  <div className="p-8 rounded-3xl bg-white border border-slate-200 text-center text-sm font-semibold text-slate-600">
+    Loading section...
+  </div>
+);
 
 const CUSTOM_TRACKERS_STORAGE_KEY = 'vaanisetu_custom_trackers_v1';
 const SPEECH_RATE_STORAGE_KEY = 'vaanisetu_speech_rate_v1';
@@ -163,6 +384,11 @@ export default function App() {
     return DEFAULT_SPEECH_RATE;
   });
   const [autoSpeak, setAutoSpeak] = useState(false);
+  const [newsletterLanguage, setNewsletterLanguage] = useState<LanguageCode>(language);
+
+  useEffect(() => {
+    setNewsletterLanguage(language);
+  }, [language]);
 
   useEffect(() => {
     try {
@@ -190,6 +416,23 @@ export default function App() {
   const [gmailDemoSimulated, setGmailDemoSimulated] = useState(false);
   const [addingGmailAccount, setAddingGmailAccount] = useState(false);
   const [addGmailError, setAddGmailError] = useState<string | null>(null);
+  const [sessionInfo, setSessionInfo] = useState<VaaniSessionInfo | null>(null);
+  const sessionInfoRef = useRef<VaaniSessionInfo | null>(null);
+  sessionInfoRef.current = sessionInfo;
+  const [authConfig, setAuthConfig] = useState<AuthConfigStatus | null>(null);
+  const [rememberMe, setRememberMe] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('vaanisetu_remember_me_v1');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [signingInWithGoogle, setSigningInWithGoogle] = useState(false);
+  const [signingOut, setSigningOut] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [sessionBannerDismissed, setSessionBannerDismissed] = useState(false);
+  const [mobileVerification, setMobileVerification] = useState<VerifiedMobileInfo | null>(null);
   const [liveGmailMessagesByAccount, setLiveGmailMessagesByAccount] = useState<
     Record<string, VaaniMessage[]>
   >({});
@@ -222,8 +465,13 @@ export default function App() {
     return all;
   }, [gmailAccounts, liveGmailMessagesByAccount]);
 
-  // Newsletter Padhein state (preloaded demonstration newsletters + optional live Gmail newsletters)
-  const demoNewsletters = useMemo(() => getDemoNewsletters(), []);
+  // Newsletter Padhein state (lazy-loaded demonstration newsletters + optional live Gmail newsletters)
+  const [demoNewsletters, setDemoNewsletters] = useState<NewsletterItem[]>([]);
+  const ensureDemoNewsletters = useCallback(async (): Promise<NewsletterItem[]> => {
+    const items = await loadDemoNewslettersLazy();
+    setDemoNewsletters((prev) => (prev.length > 0 ? prev : items));
+    return items;
+  }, []);
   const [liveNewslettersByAccount, setLiveNewslettersByAccount] = useState<
     Record<string, NewsletterItem[]>
   >({});
@@ -257,20 +505,30 @@ export default function App() {
     [liveNewsletters, demoNewsletters]
   );
 
-  // OfferBox (Offers Padhein) state (16 preloaded sample offers + live authorised Gmail promos)
-  const demoOffers = useMemo(() => getDemoOffers(), []);
+  // OfferBox (Offers Padhein) state (lazy-loaded sample offers + live authorised Gmail promos)
+  const [demoOffers, setDemoOffers] = useState<OfferBoxItem[]>([]);
+  const ensureDemoOffers = useCallback(async (): Promise<OfferBoxItem[]> => {
+    const items = await loadDemoOffersLazy();
+    setDemoOffers((prev) => (prev.length > 0 ? prev : items));
+    return items;
+  }, []);
   const [offerCategory, setOfferCategory] = useState<'All Offers' | OfferCategory>(
     'All Offers'
   );
   const [offerDateFilter, setOfferDateFilter] = useState<OfferDateFilter>('all');
 
-  const combinedOffers = useMemo(() => {
-    const liveExtracted =
+  const liveExtractedOffers = useMemo(
+    () =>
       gmailMode === 'oauth_live'
         ? extractOffersFromAuthorizedMessages(liveGmailMessages)
-        : [];
-    return [...liveExtracted, ...demoOffers];
-  }, [gmailMode, liveGmailMessages, demoOffers]);
+        : [],
+    [gmailMode, liveGmailMessages]
+  );
+
+  const combinedOffers = useMemo(
+    () => [...liveExtractedOffers, ...demoOffers],
+    [liveExtractedOffers, demoOffers]
+  );
 
   // Deadlines, Conversations & Custom Trackers
   const [deadlines, setDeadlines] = useState<DeadlineTask[]>(INITIAL_DEADLINES);
@@ -394,6 +652,7 @@ export default function App() {
 
   // Toast feedback for manual actions
   const [feedbackToast, setFeedbackToast] = useState<string | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
 
   const watchAlertsRef = useRef(watchAlerts);
   const watchPrefsRef = useRef(watchPrefs);
@@ -584,22 +843,164 @@ export default function App() {
     }
   };
 
+  const syncBackendAccount = async (
+    accountId: string
+  ): Promise<{ messageCount: number; newsletterCount: number }> => {
+    setGmailAccounts((prev) =>
+      prev.map((acc) =>
+        acc.id === accountId ? { ...acc, isLoading: true, error: null } : acc
+      )
+    );
+
+    try {
+      const res = await syncBackendGmailAccount(accountId);
+      setLiveGmailMessagesByAccount((prev) => ({
+        ...prev,
+        [accountId]: res.messages,
+      }));
+      setLiveNewslettersByAccount((prev) => ({
+        ...prev,
+        [accountId]: res.newsletters,
+      }));
+      processIncomingWatchMatches(res.messages);
+
+      setGmailAccounts((prev) =>
+        prev.map((acc) => (acc.id === accountId ? { ...res.account, isLoading: false } : acc))
+      );
+
+      return {
+        messageCount: res.messages.length,
+        newsletterCount: res.newsletters.length,
+      };
+    } catch (err) {
+      const backendErr = err instanceof BackendAuthError ? err : null;
+      const errMsg =
+        err instanceof Error
+          ? err.message
+          : 'Unable to sync emails for this Gmail account.';
+
+      const nextStatus: ConnectedGmailAccount['status'] =
+        backendErr?.code === 'REVOKED'
+          ? 'revoked'
+          : backendErr?.code === 'SESSION_EXPIRED'
+            ? 'session_expired'
+            : 'error';
+
+      setGmailAccounts((prev) =>
+        prev.map((acc) =>
+          acc.id === accountId
+            ? {
+                ...acc,
+                status: nextStatus,
+                isLoading: false,
+                error: errMsg,
+              }
+            : acc
+        )
+      );
+
+      if (backendErr?.status === 401 && backendErr.code === 'UNAUTHENTICATED') {
+        setSessionInfo((prev) =>
+          prev ? { ...prev, authenticated: false, sessionExpired: true } : prev
+        );
+      }
+
+      throw err;
+    }
+  };
+
   // Per-user storage scope for Hidden Features & Smart Expense Tracking
   const [userScope, setUserScope] = useState<string>('guest');
   const userScopeRef = useRef<string>('guest');
   userScopeRef.current = userScope;
 
+  const applyUserScopeChange = (nextScope: string) => {
+    if (nextScope === userScopeRef.current) return;
+    userScopeRef.current = nextScope;
+    setUserScope(nextScope);
+    setHiddenFeatureIds(loadHiddenFeaturesForUser(nextScope));
+    setHiddenOfferIds(loadHiddenOfferIdsForUser(nextScope));
+    setReadNewsletterIds(loadReadNewsletterIdsForUser(nextScope));
+    setPinnedHomeMessageId(loadPinnedHomeMessageIdForUser(nextScope));
+    setSavedMessageIds(loadSavedMessageIdsForUser(nextScope));
+    setManualSpamMessageIds(loadManualSpamIdsForUser(nextScope));
+    setRestoredNonSpamMessageIds(loadRestoredNonSpamIdsForUser(nextScope));
+    setDeletedMessageIds(loadDeletedMessageIdsForUser(nextScope));
+    setHiddenPinnedMessageIds([]);
+    setSmartExpenseState(loadSmartExpenseStateForUser(nextScope));
+    setAudioDigestPrefs(loadAudioDigestPrefsForUser(nextScope));
+    setAudioPlayedIds(loadAudioDigestPlayedIdsForUser(nextScope));
+    setAutoPaySettings(loadAutoPaySettingsForUser(nextScope));
+    setDismissedFinanceReminderKeys(loadDismissedFinanceReminderKeysForUser(nextScope));
+    setIngestedFinanceMessages(loadIngestedFinanceMessagesForUser(nextScope));
+    setStoredAutoPayMandates(loadStoredAutoPayMandatesForUser(nextScope));
+    setStoredMobileRecharges(loadStoredMobileRechargesForUser(nextScope));
+    setStoredPaymentOffers(loadStoredPaymentOffersForUser(nextScope));
+    if (digestStatusRef.current !== 'idle') {
+      stopAudioDigest();
+    }
+  };
+
   const [hiddenFeatureIds, setHiddenFeatureIds] = useState<string[]>(() =>
     loadHiddenFeaturesForUser('guest')
+  );
+  const [hiddenOfferIds, setHiddenOfferIds] = useState<string[]>(() =>
+    loadHiddenOfferIdsForUser('guest')
+  );
+  const [readNewsletterIds, setReadNewsletterIds] = useState<string[]>(() =>
+    loadReadNewsletterIdsForUser('guest')
   );
   const [pinnedHomeMessageId, setPinnedHomeMessageId] = useState<string | null>(() =>
     loadPinnedHomeMessageIdForUser('guest')
   );
+  const [savedMessageIds, setSavedMessageIds] = useState<string[]>(() =>
+    loadSavedMessageIdsForUser('guest')
+  );
+  const [manualSpamMessageIds, setManualSpamMessageIds] = useState<string[]>(() =>
+    loadManualSpamIdsForUser('guest')
+  );
+  const [restoredNonSpamMessageIds, setRestoredNonSpamMessageIds] = useState<string[]>(() =>
+    loadRestoredNonSpamIdsForUser('guest')
+  );
+  const [deletedMessageIds, setDeletedMessageIds] = useState<string[]>(() =>
+    loadDeletedMessageIdsForUser('guest')
+  );
+  const pinnedHomeMessageIdRef = useRef<string | null>(pinnedHomeMessageId);
+  pinnedHomeMessageIdRef.current = pinnedHomeMessageId;
+  const [hiddenPinnedMessageIds, setHiddenPinnedMessageIds] = useState<string[]>([]);
   const [smartExpenseState, setSmartExpenseState] = useState<SmartExpenseTrackingState>(() =>
     loadSmartExpenseStateForUser('guest')
   );
   const smartExpenseStateRef = useRef<SmartExpenseTrackingState>(smartExpenseState);
   smartExpenseStateRef.current = smartExpenseState;
+
+  const [autoPaySettings, setAutoPaySettings] = useState<AutoPayNotificationSettings>(() =>
+    loadAutoPaySettingsForUser('guest')
+  );
+  const autoPaySettingsRef = useRef<AutoPayNotificationSettings>(autoPaySettings);
+  autoPaySettingsRef.current = autoPaySettings;
+  const [dismissedFinanceReminderKeys, setDismissedFinanceReminderKeys] = useState<string[]>(() =>
+    loadDismissedFinanceReminderKeysForUser('guest')
+  );
+  const dismissedFinanceReminderKeysRef = useRef<string[]>(dismissedFinanceReminderKeys);
+  dismissedFinanceReminderKeysRef.current = dismissedFinanceReminderKeys;
+  const dismissingReminderKeysRef = useRef<Set<string>>(new Set());
+  const restoringReminderKeysRef = useRef<Set<string>>(new Set());
+  const lastFinanceDismissMutationAtRef = useRef<number>(0);
+  const [ingestedFinanceMessages, setIngestedFinanceMessages] = useState<IngestedFinanceMessage[]>(() =>
+    loadIngestedFinanceMessagesForUser('guest')
+  );
+  const [storedAutoPayMandates, setStoredAutoPayMandates] = useState<AutoPayMandate[]>(() =>
+    loadStoredAutoPayMandatesForUser('guest')
+  );
+  const [storedMobileRecharges, setStoredMobileRecharges] = useState<MobileRechargeRecord[]>(() =>
+    loadStoredMobileRechargesForUser('guest')
+  );
+  const [storedPaymentOffers, setStoredPaymentOffers] = useState<PaymentOfferRecord[]>(() =>
+    loadStoredPaymentOffersForUser('guest')
+  );
+  const backendFinanceHydratedRef = useRef(false);
+  const lastBackendFinanceSyncSigRef = useRef('');
 
   // Personalised Audio Digest state (per-user persistent preferences & playback queue)
   const [audioDigestPrefs, setAudioDigestPrefs] = useState<AudioDigestPreferences>(() =>
@@ -639,11 +1040,47 @@ export default function App() {
       getAndroidNotificationRuntimeStatus()
     );
 
-  const applyHiddenFeatures = (updater: (prev: string[]) => string[]) => {
+  const applyHiddenFeatures = useCallback(
+    (updater: (prev: string[]) => string[]) => {
+      const scope = userScopeRef.current;
+      setHiddenFeatureIds((prev) => {
+        const next = Array.from(new Set(updater(prev)));
+        saveHiddenFeaturesForUser(scope, next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const applyHideOffer = (offerId: string) => {
     const scope = userScopeRef.current;
-    setHiddenFeatureIds((prev) => {
-      const next = Array.from(new Set(updater(prev)));
-      saveHiddenFeaturesForUser(scope, next);
+    setHiddenOfferIds((prev) => {
+      if (prev.includes(offerId)) return prev;
+      const next = [offerId, ...prev];
+      saveHiddenOfferIdsForUser(scope, next);
+      return next;
+    });
+    showToast('Offer moved to Hidden Offers.');
+  };
+
+  const applyRestoreOffer = (offerId: string) => {
+    const scope = userScopeRef.current;
+    setHiddenOfferIds((prev) => {
+      if (!prev.includes(offerId)) return prev;
+      const next = prev.filter((id) => id !== offerId);
+      saveHiddenOfferIdsForUser(scope, next);
+      return next;
+    });
+    showToast('Offer restored to OfferBox.');
+  };
+
+  const markNewsletterAsRead = (newsletterId: string) => {
+    if (!newsletterId) return;
+    const scope = userScopeRef.current;
+    setReadNewsletterIds((prev) => {
+      if (prev.includes(newsletterId)) return prev;
+      const next = [newsletterId, ...prev];
+      saveReadNewsletterIdsForUser(scope, next);
       return next;
     });
   };
@@ -663,6 +1100,306 @@ export default function App() {
     const scope = userScopeRef.current;
     setAudioDigestPrefs(nextPrefs);
     saveAudioDigestPrefsForUser(scope, nextPrefs);
+  };
+
+  const applyAutoPaySettings = (nextSettings: AutoPayNotificationSettings) => {
+    const clampedDays = Math.min(60, Math.max(1, Math.round(nextSettings.daysBefore || 2)));
+    const normalized: AutoPayNotificationSettings = {
+      preset: nextSettings.preset,
+      daysBefore: clampedDays,
+    };
+    const scope = userScopeRef.current;
+    setAutoPaySettings(normalized);
+    saveAutoPaySettingsForUser(scope, normalized);
+    void saveAutoPaySettingsToBackend(normalized);
+    showToast(`AutoPay reminder set to ${clampedDays} ${clampedDays === 1 ? 'day' : 'days'} before payment`);
+  };
+
+  const handleDismissFinanceReminder = useCallback(
+    async (reminder: FinanceReminderRecord) => {
+      const dismissKey = reminder.dismissKey;
+      if (!dismissKey || dismissingReminderKeysRef.current.has(dismissKey)) {
+        return;
+      }
+
+      const scope = userScopeRef.current;
+      const wasAlreadyDismissed =
+        dismissedFinanceReminderKeysRef.current.includes(dismissKey);
+
+      dismissingReminderKeysRef.current.add(dismissKey);
+      lastFinanceDismissMutationAtRef.current = Date.now();
+
+      // Optimistically remove the selected card from the Home Screen immediately
+      if (!wasAlreadyDismissed) {
+        setDismissedFinanceReminderKeys((prev) =>
+          prev.includes(dismissKey) ? prev : [dismissKey, ...prev].slice(0, 200)
+        );
+      }
+
+      try {
+        const persisted = await dismissFinanceReminderOnBackend({
+          dismissKey,
+          reminderType: reminder.reminderType,
+          relatedRecordId: reminder.relatedRecordId,
+          targetDate: reminder.targetDate,
+        });
+
+        if (!persisted) {
+          if (!wasAlreadyDismissed && userScopeRef.current === scope) {
+            setDismissedFinanceReminderKeys((prev) =>
+              prev.filter((k) => k !== dismissKey)
+            );
+          }
+          showToast('Unable to dismiss notification. Please try again.');
+          return;
+        }
+
+        let updatedKeys: string[] = [];
+        if (userScopeRef.current === scope) {
+          const base = dismissedFinanceReminderKeysRef.current;
+          updatedKeys = base.includes(dismissKey)
+            ? base
+            : [dismissKey, ...base].slice(0, 200);
+          setDismissedFinanceReminderKeys(updatedKeys);
+          saveDismissedFinanceReminderKeysForUser(scope, updatedKeys);
+        } else {
+          const scopeKeys = loadDismissedFinanceReminderKeysForUser(scope);
+          updatedKeys = scopeKeys.includes(dismissKey)
+            ? scopeKeys
+            : [dismissKey, ...scopeKeys].slice(0, 200);
+          saveDismissedFinanceReminderKeysForUser(scope, updatedKeys);
+        }
+
+        const uid = firebaseUidRef.current;
+        if (firestoreReadyRef.current.autoPaySettings && isFirestoreSessionReady(uid)) {
+          lastFinanceDismissMutationAtRef.current = Date.now();
+          void saveAutoPaySettingsToFirestore(uid, {
+            settings: autoPaySettingsRef.current,
+            dismissedReminderKeys: updatedKeys,
+          }).catch((err) => {
+            console.error('Failed to sync dismissed reminder to Firestore:', err);
+          });
+        }
+
+        showToast('Notification dismissed. Your original record is still saved.');
+      } finally {
+        dismissingReminderKeysRef.current.delete(dismissKey);
+      }
+    },
+    []
+  );
+
+  const handleRestoreFinanceReminder = useCallback(
+    async (reminder: FinanceReminderRecord) => {
+      const dismissKey = reminder.dismissKey;
+      if (!dismissKey || restoringReminderKeysRef.current.has(dismissKey)) {
+        return;
+      }
+
+      const scope = userScopeRef.current;
+      const wasDismissed =
+        dismissedFinanceReminderKeysRef.current.includes(dismissKey);
+
+      restoringReminderKeysRef.current.add(dismissKey);
+      lastFinanceDismissMutationAtRef.current = Date.now();
+
+      // Optimistically restore the selected card to the Home Screen immediately
+      setDismissedFinanceReminderKeys((prev) =>
+        prev.filter((k) => k !== dismissKey)
+      );
+
+      try {
+        const restored = await restoreFinanceReminderOnBackend(dismissKey);
+        if (!restored) {
+          if (wasDismissed && userScopeRef.current === scope) {
+            setDismissedFinanceReminderKeys((prev) =>
+              prev.includes(dismissKey) ? prev : [dismissKey, ...prev].slice(0, 200)
+            );
+          }
+          showToast('Unable to restore notification. Please try again.');
+          return;
+        }
+
+        let updatedKeys: string[] = [];
+        if (userScopeRef.current === scope) {
+          updatedKeys = dismissedFinanceReminderKeysRef.current.filter(
+            (k) => k !== dismissKey
+          );
+          setDismissedFinanceReminderKeys(updatedKeys);
+          saveDismissedFinanceReminderKeysForUser(scope, updatedKeys);
+        } else {
+          const scopeKeys = loadDismissedFinanceReminderKeysForUser(scope);
+          updatedKeys = scopeKeys.filter((k) => k !== dismissKey);
+          saveDismissedFinanceReminderKeysForUser(scope, updatedKeys);
+        }
+
+        const uid = firebaseUidRef.current;
+        if (firestoreReadyRef.current.autoPaySettings && isFirestoreSessionReady(uid)) {
+          lastFinanceDismissMutationAtRef.current = Date.now();
+          void saveAutoPaySettingsToFirestore(uid, {
+            settings: autoPaySettingsRef.current,
+            dismissedReminderKeys: updatedKeys,
+          }).catch((err) => {
+            console.error('Failed to sync restored reminder to Firestore:', err);
+          });
+        }
+
+        showToast('Notification restored to Home Screen.');
+      } finally {
+        restoringReminderKeysRef.current.delete(dismissKey);
+      }
+    },
+    []
+  );
+
+  const handleIngestFinanceMessage = async (
+    rawText: string,
+    sender?: string
+  ): Promise<{ detected: boolean; message: string }> => {
+    const cleanText = rawText.trim();
+    if (!cleanText) {
+      return { detected: false, message: 'Please enter a valid SMS or alert message.' };
+    }
+    const todayIso = getLocalTodayIso();
+    const res = await parseFinanceMessageWithBackend({
+      rawText: cleanText,
+      sender: sender || 'Bank / Telecom SMS',
+      dateIso: todayIso,
+      channel: 'Manual',
+    });
+
+    const scope = userScopeRef.current;
+    const entry: IngestedFinanceMessage = {
+      id: `fin-msg-${Date.now()}`,
+      rawText: cleanText,
+      sender: sender || 'Bank / Telecom SMS',
+      dateIso: todayIso,
+      channel: 'Manual',
+      createdAt: new Date().toISOString(),
+    };
+
+    if (res?.detectedType === 'autopay' && res.mandate) {
+      const mandate = res.mandate;
+      setStoredAutoPayMandates((prev) => {
+        const next = mergeStoredAndExtractedMandates(prev, [mandate]);
+        saveStoredAutoPayMandatesForUser(scope, next);
+        return next;
+      });
+      setIngestedFinanceMessages((prev) => {
+        const next = [entry, ...prev].slice(0, 120);
+        saveIngestedFinanceMessagesForUser(scope, next);
+        return next;
+      });
+      showToast(`AutoPay updated: ${mandate.serviceName}`);
+      return {
+        detected: true,
+        message: `Detected AutoPay (${mandate.serviceName} · ${mandate.paymentStatus}).`,
+      };
+    }
+
+    if (res?.detectedType === 'recharge' && res.recharge) {
+      const rec = res.recharge;
+      setStoredMobileRecharges((prev) => {
+        const next = mergeStoredAndExtractedRecharges(prev, [rec]);
+        saveStoredMobileRechargesForUser(scope, next);
+        return next;
+      });
+      setIngestedFinanceMessages((prev) => {
+        const next = [entry, ...prev].slice(0, 120);
+        saveIngestedFinanceMessagesForUser(scope, next);
+        return next;
+      });
+      showToast(`Mobile Recharge recorded: ${rec.operator}`);
+      return {
+        detected: true,
+        message: `Detected Mobile Recharge (${rec.operator}${rec.amount !== null ? ` ₹${rec.amount}` : ''}).`,
+      };
+    }
+
+    if (res?.detectedType === 'offer' && res.offer) {
+      const offer = res.offer;
+      setStoredPaymentOffers((prev) => {
+        const next = mergeStoredAndExtractedPaymentOffers(prev, [offer]);
+        saveStoredPaymentOffersForUser(scope, next);
+        return next;
+      });
+      setIngestedFinanceMessages((prev) => {
+        const next = [entry, ...prev].slice(0, 120);
+        saveIngestedFinanceMessagesForUser(scope, next);
+        return next;
+      });
+      showToast(`Offer detected: ${offer.paymentPlatform}`);
+      return {
+        detected: true,
+        message: `Detected ${offer.paymentPlatform} ${offer.offerTypeLabel}.`,
+      };
+    }
+
+    // Fallback: run client-side parser in case backend route is temporarily unreachable
+    const localResult = extractAutoPayAndRechargeRecords({
+      messages: [],
+      smsMode: 'disconnected',
+      ingestedMessages: [entry],
+    });
+    if (localResult.autoPayMandates.length > 0 || localResult.mobileRecharges.length > 0) {
+      setIngestedFinanceMessages((prev) => {
+        const next = [entry, ...prev].slice(0, 120);
+        saveIngestedFinanceMessagesForUser(scope, next);
+        return next;
+      });
+      if (localResult.autoPayMandates.length > 0) {
+        setStoredAutoPayMandates((prev) => {
+          const next = mergeStoredAndExtractedMandates(prev, localResult.autoPayMandates);
+          saveStoredAutoPayMandatesForUser(scope, next);
+          return next;
+        });
+        showToast(`AutoPay detected: ${localResult.autoPayMandates[0].serviceName}`);
+        return {
+          detected: true,
+          message: `Detected AutoPay (${localResult.autoPayMandates[0].serviceName}).`,
+        };
+      }
+      setStoredMobileRecharges((prev) => {
+        const next = mergeStoredAndExtractedRecharges(prev, localResult.mobileRecharges);
+        saveStoredMobileRechargesForUser(scope, next);
+        return next;
+      });
+      showToast(`Recharge detected: ${localResult.mobileRecharges[0].operator}`);
+      return {
+        detected: true,
+        message: `Detected Mobile Recharge (${localResult.mobileRecharges[0].operator}).`,
+      };
+    }
+
+    const localOffers = extractPaymentOffers({
+      messages: [],
+      smsMode: 'disconnected',
+      ingestedMessages: [entry],
+    });
+    if (localOffers.length > 0) {
+      const offer = localOffers[0];
+      setIngestedFinanceMessages((prev) => {
+        const next = [entry, ...prev].slice(0, 120);
+        saveIngestedFinanceMessagesForUser(scope, next);
+        return next;
+      });
+      setStoredPaymentOffers((prev) => {
+        const next = mergeStoredAndExtractedPaymentOffers(prev, localOffers);
+        saveStoredPaymentOffersForUser(scope, next);
+        return next;
+      });
+      showToast(`Offer detected: ${offer.paymentPlatform}`);
+      return {
+        detected: true,
+        message: `Detected ${offer.paymentPlatform} ${offer.offerTypeLabel}.`,
+      };
+    }
+
+    return {
+      detected: false,
+      message:
+        'No AutoPay mandate, Mobile Recharge, or Payment App Offer details found in this message.',
+    };
   };
 
   const recordPlayedDigestItem = (itemId: string) => {
@@ -770,6 +1507,37 @@ export default function App() {
     if (current.trackingPaused || !current.consentAccepted) {
       return;
     }
+    const combinedNotificationText = `${payload.title} ${payload.body}`.trim();
+    const detectedNotifApp = detectPaymentApp(
+      combinedNotificationText,
+      payload.appId,
+      payload.packageName
+    );
+    const notifOfferEntry: IngestedFinanceMessage = {
+      id: `notif-offer-${payload.id || Date.now()}`,
+      rawText: combinedNotificationText,
+      sender: detectedNotifApp.appName,
+      dateIso: getLocalTodayIso(),
+      channel: 'Notification',
+      createdAt: new Date().toISOString(),
+    };
+    const notifOffers = extractPaymentOffers({
+      messages: [],
+      smsMode: 'disconnected',
+      ingestedMessages: [notifOfferEntry],
+    });
+    if (notifOffers.length > 0 && current.enabledApps[detectedNotifApp.appId]) {
+      const scope = userScopeRef.current;
+      setIngestedFinanceMessages((prev) => {
+        if (prev.some((m) => m.id === notifOfferEntry.id || m.rawText === notifOfferEntry.rawText)) {
+          return prev;
+        }
+        const next = [notifOfferEntry, ...prev].slice(0, 120);
+        saveIngestedFinanceMessagesForUser(scope, next);
+        return next;
+      });
+    }
+
     const parsed = parsePaymentNotification(payload);
     if (!parsed) return;
     if (!current.enabledApps[parsed.appId]) return;
@@ -783,6 +1551,32 @@ export default function App() {
         transactions: [parsed, ...prev.transactions],
       };
     });
+
+    const todayIso = getLocalTodayIso();
+    const notifEntry: IngestedFinanceMessage = {
+      id: `notif-${payload.id || Date.now()}`,
+      rawText: combinedNotificationText,
+      sender: parsed.appName,
+      dateIso: todayIso,
+      channel: 'Notification',
+      createdAt: new Date().toISOString(),
+    };
+    const notifFinance = extractAutoPayAndRechargeRecords({
+      messages: [],
+      smsMode: 'disconnected',
+      ingestedMessages: [notifEntry],
+    });
+    if (notifFinance.autoPayMandates.length > 0 || notifFinance.mobileRecharges.length > 0) {
+      const scope = userScopeRef.current;
+      setIngestedFinanceMessages((prev) => {
+        if (prev.some((m) => m.id === notifEntry.id || m.rawText === notifEntry.rawText)) {
+          return prev;
+        }
+        const next = [notifEntry, ...prev].slice(0, 120);
+        saveIngestedFinanceMessagesForUser(scope, next);
+        return next;
+      });
+    }
   };
 
   useEffect(() => {
@@ -828,6 +1622,325 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const firebaseUidRef = useRef<string | null>(null);
+  const isApplyingFirestoreSnapshotRef = useRef<boolean>(false);
+  const firestoreUnsubsRef = useRef<Array<() => void>>([]);
+  const firestoreReadyRef = useRef({
+    prefs: false,
+    smartCfg: false,
+    smartTxns: false,
+    trackers: false,
+    alerts: false,
+    gmail: false,
+    autoPaySettings: false,
+    autoPayMandates: false,
+    mobileRecharges: false,
+    paymentOffers: false,
+  });
+  const syncedSmartTxnIdsRef = useRef<Set<string>>(new Set());
+  const syncedTrackerIdsRef = useRef<Set<string>>(new Set());
+  const syncedAlertIdsRef = useRef<Set<string>>(new Set());
+  const syncedGmailIdsRef = useRef<Set<string>>(new Set());
+  const syncedAutoPayMandateIdsRef = useRef<Set<string>>(new Set());
+  const syncedMobileRechargeIdsRef = useRef<Set<string>>(new Set());
+  const syncedPaymentOfferIdsRef = useRef<Set<string>>(new Set());
+
+  const latestSyncSnapshotRef = useRef({
+    language,
+    speechRate,
+    autoSpeak,
+    hiddenFeatureIds,
+    hiddenOfferIds,
+    readNewsletterIds,
+    pinnedHomeMessageId,
+    savedMessageIds,
+    manualSpamMessageIds,
+    restoredNonSpamMessageIds,
+    deletedMessageIds,
+    audioDigestPrefs,
+    audioPlayedIds,
+    smartExpenseState,
+    customTrackers,
+    watchAlerts,
+    gmailAccounts,
+    autoPaySettings,
+    dismissedFinanceReminderKeys,
+    storedAutoPayMandates,
+    storedMobileRecharges,
+    storedPaymentOffers,
+  });
+  latestSyncSnapshotRef.current = {
+    language,
+    speechRate,
+    autoSpeak,
+    hiddenFeatureIds,
+    hiddenOfferIds,
+    readNewsletterIds,
+    pinnedHomeMessageId,
+    savedMessageIds,
+    manualSpamMessageIds,
+    restoredNonSpamMessageIds,
+    deletedMessageIds,
+    audioDigestPrefs,
+    audioPlayedIds,
+    smartExpenseState,
+    customTrackers,
+    watchAlerts,
+    gmailAccounts,
+    autoPaySettings,
+    dismissedFinanceReminderKeys,
+    storedAutoPayMandates,
+    storedMobileRecharges,
+    storedPaymentOffers,
+  };
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.prefs ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void saveUserPreferencesToFirestore(uid, {
+        language,
+        speechRate,
+        autoSpeak,
+        hiddenFeatureIds,
+        hiddenOfferIds,
+        readNewsletterIds,
+        pinnedHomeMessageId,
+        savedMessageIds,
+        manualSpamMessageIds,
+        restoredNonSpamMessageIds,
+        deletedMessageIds,
+        audioDigestPrefs,
+        audioPlayedIds,
+      }).catch((err) => {
+        console.error('Failed to sync preferences to Firestore:', err);
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [
+    language,
+    speechRate,
+    autoSpeak,
+    hiddenFeatureIds,
+    hiddenOfferIds,
+    readNewsletterIds,
+    pinnedHomeMessageId,
+    savedMessageIds,
+    manualSpamMessageIds,
+    restoredNonSpamMessageIds,
+    deletedMessageIds,
+    audioDigestPrefs,
+    audioPlayedIds,
+  ]);
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.smartCfg ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void saveSmartExpenseConfigToFirestore(uid, {
+      enabledApps: smartExpenseState.enabledApps,
+      trackingPaused: smartExpenseState.trackingPaused,
+      consentAccepted: smartExpenseState.consentAccepted,
+    }).catch((err) => {
+      console.error('Failed to sync smart expense config to Firestore:', err);
+    });
+  }, [
+    smartExpenseState.enabledApps,
+    smartExpenseState.trackingPaused,
+    smartExpenseState.consentAccepted,
+  ]);
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.smartTxns ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void syncSmartExpensesToFirestore(
+      uid,
+      smartExpenseState.transactions,
+      syncedSmartTxnIdsRef.current
+    )
+      .then((nextIds) => {
+        syncedSmartTxnIdsRef.current = nextIds;
+      })
+      .catch((err) => {
+        console.error('Failed to sync smart expenses to Firestore:', err);
+      });
+  }, [smartExpenseState.transactions]);
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.trackers ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void syncCustomTrackersToFirestore(uid, customTrackers, syncedTrackerIdsRef.current)
+      .then((nextIds) => {
+        syncedTrackerIdsRef.current = nextIds;
+      })
+      .catch((err) => {
+        console.error('Failed to sync custom trackers to Firestore:', err);
+      });
+  }, [customTrackers]);
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.alerts ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void syncWatchAlertsToFirestore(uid, watchAlerts, syncedAlertIdsRef.current)
+      .then((nextIds) => {
+        syncedAlertIdsRef.current = nextIds;
+      })
+      .catch((err) => {
+        console.error('Failed to sync watch alerts to Firestore:', err);
+      });
+  }, [watchAlerts]);
+
+  const gmailMetadataSignature = useMemo(
+    () =>
+      JSON.stringify(
+        gmailAccounts.map((a) => ({
+          id: a.id,
+          email: a.email,
+          displayName: a.displayName,
+          slotName: a.slotName,
+          emailCount: a.emailCount,
+          newsletterCount: a.newsletterCount,
+          lastSyncedAtIso: a.lastSyncedAtIso,
+          lastSyncedLabel: a.lastSyncedLabel,
+          connectedAtIso: a.connectedAtIso,
+        }))
+      ),
+    [gmailAccounts]
+  );
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.gmail ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void syncGmailAccountsToFirestore(uid, gmailAccountsRef.current, syncedGmailIdsRef.current)
+      .then((nextIds) => {
+        syncedGmailIdsRef.current = nextIds;
+      })
+      .catch((err) => {
+        console.error('Failed to sync Gmail accounts to Firestore:', err);
+      });
+  }, [gmailMetadataSignature]);
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.autoPaySettings ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void saveAutoPaySettingsToFirestore(uid, {
+        settings: autoPaySettings,
+        dismissedReminderKeys: dismissedFinanceReminderKeys,
+      }).catch((err) => {
+        console.error('Failed to sync AutoPay settings to Firestore:', err);
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [autoPaySettings, dismissedFinanceReminderKeys]);
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.autoPayMandates ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void syncAutoPayMandatesToFirestore(
+      uid,
+      storedAutoPayMandates,
+      syncedAutoPayMandateIdsRef.current
+    )
+      .then((nextIds) => {
+        syncedAutoPayMandateIdsRef.current = nextIds;
+      })
+      .catch((err) => {
+        console.error('Failed to sync AutoPay mandates to Firestore:', err);
+      });
+  }, [storedAutoPayMandates]);
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.mobileRecharges ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void syncMobileRechargesToFirestore(
+      uid,
+      storedMobileRecharges,
+      syncedMobileRechargeIdsRef.current
+    )
+      .then((nextIds) => {
+        syncedMobileRechargeIdsRef.current = nextIds;
+      })
+      .catch((err) => {
+        console.error('Failed to sync Mobile Recharges to Firestore:', err);
+      });
+  }, [storedMobileRecharges]);
+
+  useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.paymentOffers ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void syncPaymentOffersToFirestore(
+      uid,
+      storedPaymentOffers,
+      syncedPaymentOfferIdsRef.current
+    )
+      .then((nextIds) => {
+        syncedPaymentOfferIdsRef.current = nextIds;
+      })
+      .catch((err) => {
+        console.error('Failed to sync Payment Offers to Firestore:', err);
+      });
+  }, [storedPaymentOffers]);
+
   useEffect(() => {
     const unsubscribeStandalone = subscribeStandaloneSpeechStart(() => {
       if (digestStatusRef.current === 'playing') {
@@ -836,19 +1949,529 @@ export default function App() {
       }
     });
 
-    const unsubscribeUser = subscribeAuthUser(({ uid, email }) => {
-      const nextScope = getUserStorageScope(uid, email);
-      if (nextScope !== userScopeRef.current) {
-        userScopeRef.current = nextScope;
-        setUserScope(nextScope);
-        setHiddenFeatureIds(loadHiddenFeaturesForUser(nextScope));
-        setPinnedHomeMessageId(loadPinnedHomeMessageIdForUser(nextScope));
-        setSmartExpenseState(loadSmartExpenseStateForUser(nextScope));
-        setAudioDigestPrefs(loadAudioDigestPrefsForUser(nextScope));
-        setAudioPlayedIds(loadAudioDigestPlayedIdsForUser(nextScope));
-        if (digestStatusRef.current !== 'idle') {
-          stopAudioDigest();
+    const teardownFirestoreListeners = () => {
+      firestoreUnsubsRef.current.forEach((unsub) => unsub());
+      firestoreUnsubsRef.current = [];
+      firestoreReadyRef.current = {
+        prefs: false,
+        smartCfg: false,
+        smartTxns: false,
+        trackers: false,
+        alerts: false,
+        gmail: false,
+        autoPaySettings: false,
+        autoPayMandates: false,
+        mobileRecharges: false,
+        paymentOffers: false,
+      };
+      syncedSmartTxnIdsRef.current = new Set();
+      syncedTrackerIdsRef.current = new Set();
+      syncedAlertIdsRef.current = new Set();
+      syncedGmailIdsRef.current = new Set();
+      syncedAutoPayMandateIdsRef.current = new Set();
+      syncedMobileRechargeIdsRef.current = new Set();
+      syncedPaymentOfferIdsRef.current = new Set();
+    };
+
+    const hydrateBackendSession = async (options?: { autoSyncConnected?: boolean }) => {
+      try {
+        const [cfg, sess] = await Promise.all([
+          fetchAuthConfigStatus().catch(() => null),
+          fetchAuthSession(),
+        ]);
+        if (cfg) {
+          setAuthConfig(cfg);
         }
+        setSessionInfo(sess);
+        setMobileVerification(sess.mobileVerification ?? null);
+
+        if (sess.authenticated && sess.user) {
+          setSessionBannerDismissed(false);
+          setGmailDemoSimulated(false);
+          if (!firebaseUidRef.current) {
+            applyUserScopeChange(getUserStorageScope(sess.user.id, sess.user.email));
+          }
+          setGmailAccounts((prev) => {
+            const legacy = prev.filter((acc) => acc.slotName !== 'oauth_backend');
+            const prevBackendById = new Map(
+              prev.filter((acc) => acc.slotName === 'oauth_backend').map((acc) => [acc.id, acc])
+            );
+            const mergedBackend = sess.gmailAccounts.map((remote) => {
+              const existing = prevBackendById.get(remote.id);
+              return existing
+                ? {
+                    ...remote,
+                    isLoading: existing.isLoading,
+                    error: remote.error ?? existing.error,
+                  }
+                : remote;
+            });
+            return [...mergedBackend, ...legacy];
+          });
+
+          if (options?.autoSyncConnected) {
+            for (const acc of sess.gmailAccounts) {
+              if (acc.status === 'connected') {
+                void syncBackendAccount(acc.id).catch(() => {
+                  // Individual account status updated inside syncBackendAccount
+                });
+              }
+            }
+          }
+        } else {
+          if (!firebaseUidRef.current) {
+            applyUserScopeChange('guest');
+          }
+          setGmailAccounts((prev) => prev.filter((acc) => acc.slotName !== 'oauth_backend'));
+        }
+      } catch {
+        // Keep app usable offline/if session check fails transiently
+      }
+    };
+
+    void hydrateBackendSession({ autoSyncConnected: true });
+
+    const unsubscribeUser = subscribeAuthUser(({ uid, email, emailVerified, user }) => {
+      const backendUser = sessionInfoRef.current?.authenticated
+        ? sessionInfoRef.current.user
+        : null;
+      const nextScope = uid
+        ? getUserStorageScope(uid, email)
+        : backendUser
+          ? getUserStorageScope(backendUser.id, backendUser.email)
+          : 'guest';
+      applyUserScopeChange(nextScope);
+
+      teardownFirestoreListeners();
+
+      if (!uid || !emailVerified || !user || !isFirestoreSessionReady(uid)) {
+        firebaseUidRef.current = null;
+        return;
+      }
+
+      firebaseUidRef.current = uid;
+      void syncUserPrivateProfile(user).catch((err) => {
+        console.error('Failed to sync private profile:', err);
+      });
+
+      const unsubPrefs = subscribeUserPreferences(uid, {
+        onExists: (remote) => {
+          isApplyingFirestoreSnapshotRef.current = true;
+          firestoreReadyRef.current.prefs = true;
+          setLanguage(remote.language);
+          setSpeechRate(remote.speechRate);
+          setAutoSpeak(remote.autoSpeak);
+          setHiddenFeatureIds(remote.hiddenFeatureIds);
+          saveHiddenFeaturesForUser(nextScope, remote.hiddenFeatureIds);
+          setHiddenOfferIds(remote.hiddenOfferIds);
+          saveHiddenOfferIdsForUser(nextScope, remote.hiddenOfferIds);
+          setReadNewsletterIds(remote.readNewsletterIds);
+          saveReadNewsletterIdsForUser(nextScope, remote.readNewsletterIds);
+          setPinnedHomeMessageId(remote.pinnedHomeMessageId);
+          savePinnedHomeMessageIdForUser(nextScope, remote.pinnedHomeMessageId);
+          const nextSavedMessageIds = Array.isArray(remote.savedMessageIds) ? remote.savedMessageIds : [];
+          const nextManualSpamMessageIds = Array.isArray(remote.manualSpamMessageIds) ? remote.manualSpamMessageIds : [];
+          const nextRestoredNonSpamMessageIds = Array.isArray(remote.restoredNonSpamMessageIds)
+            ? remote.restoredNonSpamMessageIds
+            : [];
+          const nextDeletedMessageIds = Array.isArray(remote.deletedMessageIds) ? remote.deletedMessageIds : [];
+          setSavedMessageIds(nextSavedMessageIds);
+          saveSavedMessageIdsForUser(nextScope, nextSavedMessageIds);
+          setManualSpamMessageIds(nextManualSpamMessageIds);
+          saveManualSpamIdsForUser(nextScope, nextManualSpamMessageIds);
+          setRestoredNonSpamMessageIds(nextRestoredNonSpamMessageIds);
+          saveRestoredNonSpamIdsForUser(nextScope, nextRestoredNonSpamMessageIds);
+          setDeletedMessageIds(nextDeletedMessageIds);
+          saveDeletedMessageIdsForUser(nextScope, nextDeletedMessageIds);
+          setAudioDigestPrefs(remote.audioDigestPrefs);
+          saveAudioDigestPrefsForUser(nextScope, remote.audioDigestPrefs);
+          setAudioPlayedIds(remote.audioPlayedIds);
+          saveAudioDigestPlayedIdsForUser(nextScope, remote.audioPlayedIds);
+          queueMicrotask(() => {
+            isApplyingFirestoreSnapshotRef.current = false;
+          });
+        },
+        onMissing: () => {
+          firestoreReadyRef.current.prefs = true;
+          const snap = latestSyncSnapshotRef.current;
+          void saveUserPreferencesToFirestore(uid, {
+            language: snap.language,
+            speechRate: snap.speechRate,
+            autoSpeak: snap.autoSpeak,
+            hiddenFeatureIds: snap.hiddenFeatureIds,
+            hiddenOfferIds: snap.hiddenOfferIds,
+            readNewsletterIds: snap.readNewsletterIds,
+            pinnedHomeMessageId: snap.pinnedHomeMessageId,
+            savedMessageIds: snap.savedMessageIds,
+            manualSpamMessageIds: snap.manualSpamMessageIds,
+            restoredNonSpamMessageIds: snap.restoredNonSpamMessageIds,
+            deletedMessageIds: snap.deletedMessageIds,
+            audioDigestPrefs: snap.audioDigestPrefs,
+            audioPlayedIds: snap.audioPlayedIds,
+          }).catch((err) => {
+            console.error('Failed to seed preferences in Firestore:', err);
+          });
+        },
+      });
+
+      const unsubSmartCfg = subscribeSmartExpenseConfig(uid, {
+        onExists: (cfg) => {
+          isApplyingFirestoreSnapshotRef.current = true;
+          firestoreReadyRef.current.smartCfg = true;
+          setSmartExpenseState((prev) => {
+            const next = {
+              ...prev,
+              enabledApps: cfg.enabledApps,
+              trackingPaused: cfg.trackingPaused,
+              consentAccepted: cfg.consentAccepted,
+            };
+            saveSmartExpenseStateForUser(nextScope, next);
+            return next;
+          });
+          queueMicrotask(() => {
+            isApplyingFirestoreSnapshotRef.current = false;
+          });
+        },
+        onMissing: () => {
+          firestoreReadyRef.current.smartCfg = true;
+          const curr = latestSyncSnapshotRef.current.smartExpenseState;
+          void saveSmartExpenseConfigToFirestore(uid, {
+            enabledApps: curr.enabledApps,
+            trackingPaused: curr.trackingPaused,
+            consentAccepted: curr.consentAccepted,
+          }).catch((err) => {
+            console.error('Failed to seed smart expense config in Firestore:', err);
+          });
+        },
+      });
+
+      const unsubSmartTxns = subscribeSmartExpenses(uid, (remoteTxns) => {
+        const wasReady = firestoreReadyRef.current.smartTxns;
+        firestoreReadyRef.current.smartTxns = true;
+        if (!wasReady && remoteTxns.length === 0) {
+          const localTxns = latestSyncSnapshotRef.current.smartExpenseState.transactions;
+          if (localTxns.length > 0) {
+            void syncSmartExpensesToFirestore(uid, localTxns, syncedSmartTxnIdsRef.current)
+              .then((nextIds) => {
+                syncedSmartTxnIdsRef.current = nextIds;
+              })
+              .catch((err) => {
+                console.error('Failed to seed smart expenses in Firestore:', err);
+              });
+            return;
+          }
+        }
+        syncedSmartTxnIdsRef.current = new Set(remoteTxns.map((t) => t.id));
+        isApplyingFirestoreSnapshotRef.current = true;
+        setSmartExpenseState((prev) => {
+          const next = { ...prev, transactions: remoteTxns };
+          saveSmartExpenseStateForUser(nextScope, next);
+          return next;
+        });
+        queueMicrotask(() => {
+          isApplyingFirestoreSnapshotRef.current = false;
+        });
+      });
+
+      const unsubTrackers = subscribeCustomTrackers(uid, (remoteTrackers) => {
+        const wasReady = firestoreReadyRef.current.trackers;
+        firestoreReadyRef.current.trackers = true;
+        if (!wasReady && remoteTrackers.length === 0) {
+          const localTrackers = latestSyncSnapshotRef.current.customTrackers;
+          if (localTrackers.length > 0) {
+            void syncCustomTrackersToFirestore(uid, localTrackers, syncedTrackerIdsRef.current)
+              .then((nextIds) => {
+                syncedTrackerIdsRef.current = nextIds;
+              })
+              .catch((err) => {
+                console.error('Failed to seed custom trackers in Firestore:', err);
+              });
+            return;
+          }
+        }
+        syncedTrackerIdsRef.current = new Set(remoteTrackers.map((t) => t.id));
+        isApplyingFirestoreSnapshotRef.current = true;
+        setCustomTrackers(remoteTrackers);
+        queueMicrotask(() => {
+          isApplyingFirestoreSnapshotRef.current = false;
+        });
+      });
+
+      const unsubAlerts = subscribeWatchAlerts(uid, (remoteAlerts) => {
+        const wasReady = firestoreReadyRef.current.alerts;
+        firestoreReadyRef.current.alerts = true;
+        if (!wasReady && remoteAlerts.length === 0) {
+          const localAlerts = latestSyncSnapshotRef.current.watchAlerts;
+          if (localAlerts.length > 0) {
+            void syncWatchAlertsToFirestore(uid, localAlerts, syncedAlertIdsRef.current)
+              .then((nextIds) => {
+                syncedAlertIdsRef.current = nextIds;
+              })
+              .catch((err) => {
+                console.error('Failed to seed watch alerts in Firestore:', err);
+              });
+            return;
+          }
+        }
+        syncedAlertIdsRef.current = new Set(remoteAlerts.map((a) => a.id));
+        isApplyingFirestoreSnapshotRef.current = true;
+        setWatchAlerts(remoteAlerts);
+        queueMicrotask(() => {
+          isApplyingFirestoreSnapshotRef.current = false;
+        });
+      });
+
+      const unsubGmail = subscribeGmailAccounts(uid, (remoteAccounts) => {
+        const wasReady = firestoreReadyRef.current.gmail;
+        firestoreReadyRef.current.gmail = true;
+        if (!wasReady && remoteAccounts.length === 0) {
+          const localAccounts = gmailAccountsRef.current;
+          if (localAccounts.length > 0) {
+            void syncGmailAccountsToFirestore(uid, localAccounts, syncedGmailIdsRef.current)
+              .then((nextIds) => {
+                syncedGmailIdsRef.current = nextIds;
+              })
+              .catch((err) => {
+                console.error('Failed to seed Gmail accounts in Firestore:', err);
+              });
+            return;
+          }
+        }
+        syncedGmailIdsRef.current = new Set(remoteAccounts.map((a) => a.id));
+        isApplyingFirestoreSnapshotRef.current = true;
+        setGmailAccounts((prev) => {
+          const prevById = new Map(prev.map((p) => [p.id, p]));
+          const merged = remoteAccounts.map((rem) => {
+            const existing = prevById.get(rem.id);
+            if (existing && (existing.status === 'connected' || existing.isLoading)) {
+              return {
+                ...rem,
+                status: existing.status,
+                isLoading: existing.isLoading,
+                error: existing.error,
+                emailCount: Math.max(rem.emailCount, existing.emailCount),
+                newsletterCount: Math.max(rem.newsletterCount, existing.newsletterCount),
+              };
+            }
+            return rem;
+          });
+          for (const localAcc of prev) {
+            if (!merged.some((m) => m.id === localAcc.id) && localAcc.status === 'connected') {
+              merged.push(localAcc);
+            }
+          }
+          return merged;
+        });
+        queueMicrotask(() => {
+          isApplyingFirestoreSnapshotRef.current = false;
+        });
+      });
+
+      const unsubAutoPaySettings = subscribeAutoPaySettings(uid, {
+        onExists: (remote) => {
+          const wasReady = firestoreReadyRef.current.autoPaySettings;
+          isApplyingFirestoreSnapshotRef.current = true;
+          firestoreReadyRef.current.autoPaySettings = true;
+          setAutoPaySettings(remote.settings);
+          saveAutoPaySettingsForUser(nextScope, remote.settings);
+
+          const mutationInFlight =
+            dismissingReminderKeysRef.current.size > 0 ||
+            restoringReminderKeysRef.current.size > 0 ||
+            Date.now() - lastFinanceDismissMutationAtRef.current < 1500;
+
+          if (!mutationInFlight) {
+            const localDismissed = loadDismissedFinanceReminderKeysForUser(nextScope);
+            const nextDismissed = wasReady
+              ? remote.dismissedReminderKeys.filter(
+                  (k) => !restoringReminderKeysRef.current.has(k)
+                )
+              : Array.from(
+                  new Set([...localDismissed, ...remote.dismissedReminderKeys])
+                )
+                  .filter((k) => !restoringReminderKeysRef.current.has(k))
+                  .slice(0, 200);
+            setDismissedFinanceReminderKeys(nextDismissed);
+            saveDismissedFinanceReminderKeysForUser(nextScope, nextDismissed);
+            if (!wasReady && nextDismissed.length > remote.dismissedReminderKeys.length) {
+              void saveAutoPaySettingsToFirestore(uid, {
+                settings: remote.settings,
+                dismissedReminderKeys: nextDismissed,
+              }).catch((err) => {
+                console.error('Failed to merge dismissed reminders to Firestore:', err);
+              });
+            }
+          }
+          queueMicrotask(() => {
+            isApplyingFirestoreSnapshotRef.current = false;
+          });
+        },
+        onMissing: () => {
+          firestoreReadyRef.current.autoPaySettings = true;
+          const snap = latestSyncSnapshotRef.current;
+          void saveAutoPaySettingsToFirestore(uid, {
+            settings: snap.autoPaySettings,
+            dismissedReminderKeys: snap.dismissedFinanceReminderKeys,
+          }).catch((err) => {
+            console.error('Failed to seed AutoPay settings in Firestore:', err);
+          });
+        },
+      });
+
+      const unsubAutoPayMandates = subscribeAutoPayMandates(uid, (remoteMandates) => {
+        const wasReady = firestoreReadyRef.current.autoPayMandates;
+        firestoreReadyRef.current.autoPayMandates = true;
+        if (!wasReady && remoteMandates.length === 0) {
+          const localMandates = latestSyncSnapshotRef.current.storedAutoPayMandates;
+          if (localMandates.length > 0) {
+            void syncAutoPayMandatesToFirestore(
+              uid,
+              localMandates,
+              syncedAutoPayMandateIdsRef.current
+            )
+              .then((nextIds) => {
+                syncedAutoPayMandateIdsRef.current = nextIds;
+              })
+              .catch((err) => {
+                console.error('Failed to seed AutoPay mandates in Firestore:', err);
+              });
+            return;
+          }
+        }
+        syncedAutoPayMandateIdsRef.current = new Set(remoteMandates.map((m) => m.id));
+        isApplyingFirestoreSnapshotRef.current = true;
+        setStoredAutoPayMandates((prev) => {
+          const merged = mergeStoredAndExtractedMandates(prev, remoteMandates);
+          saveStoredAutoPayMandatesForUser(nextScope, merged);
+          return merged;
+        });
+        queueMicrotask(() => {
+          isApplyingFirestoreSnapshotRef.current = false;
+        });
+      });
+
+      const unsubMobileRecharges = subscribeMobileRecharges(uid, (remoteRecharges) => {
+        const wasReady = firestoreReadyRef.current.mobileRecharges;
+        firestoreReadyRef.current.mobileRecharges = true;
+        if (!wasReady && remoteRecharges.length === 0) {
+          const localRecharges = latestSyncSnapshotRef.current.storedMobileRecharges;
+          if (localRecharges.length > 0) {
+            void syncMobileRechargesToFirestore(
+              uid,
+              localRecharges,
+              syncedMobileRechargeIdsRef.current
+            )
+              .then((nextIds) => {
+                syncedMobileRechargeIdsRef.current = nextIds;
+              })
+              .catch((err) => {
+                console.error('Failed to seed Mobile Recharges in Firestore:', err);
+              });
+            return;
+          }
+        }
+        syncedMobileRechargeIdsRef.current = new Set(remoteRecharges.map((r) => r.id));
+        isApplyingFirestoreSnapshotRef.current = true;
+        setStoredMobileRecharges((prev) => {
+          const merged = mergeStoredAndExtractedRecharges(prev, remoteRecharges);
+          saveStoredMobileRechargesForUser(nextScope, merged);
+          return merged;
+        });
+        queueMicrotask(() => {
+          isApplyingFirestoreSnapshotRef.current = false;
+        });
+      });
+
+      const unsubPaymentOffers = subscribePaymentOffers(uid, (remoteOffers) => {
+        const wasReady = firestoreReadyRef.current.paymentOffers;
+        firestoreReadyRef.current.paymentOffers = true;
+        if (!wasReady && remoteOffers.length === 0) {
+          const localOffers = latestSyncSnapshotRef.current.storedPaymentOffers;
+          if (localOffers.length > 0) {
+            void syncPaymentOffersToFirestore(
+              uid,
+              localOffers,
+              syncedPaymentOfferIdsRef.current
+            )
+              .then((nextIds) => {
+                syncedPaymentOfferIdsRef.current = nextIds;
+              })
+              .catch((err) => {
+                console.error('Failed to seed Payment Offers in Firestore:', err);
+              });
+            return;
+          }
+        }
+        syncedPaymentOfferIdsRef.current = new Set(remoteOffers.map((o) => o.id));
+        isApplyingFirestoreSnapshotRef.current = true;
+        setStoredPaymentOffers((prev) => {
+          const merged = mergeStoredAndExtractedPaymentOffers(prev, remoteOffers);
+          saveStoredPaymentOffersForUser(nextScope, merged);
+          return merged;
+        });
+        queueMicrotask(() => {
+          isApplyingFirestoreSnapshotRef.current = false;
+        });
+      });
+
+      firestoreUnsubsRef.current = [
+        unsubPrefs,
+        unsubSmartCfg,
+        unsubSmartTxns,
+        unsubTrackers,
+        unsubAlerts,
+        unsubGmail,
+        unsubAutoPaySettings,
+        unsubAutoPayMandates,
+        unsubMobileRecharges,
+        unsubPaymentOffers,
+      ];
+    });
+
+    // Hydrate backend SQLite AutoPay, Recharge & Payment Offers vault across reloads
+    void fetchBackendFinanceState().then((remote) => {
+      backendFinanceHydratedRef.current = true;
+      if (!remote) return;
+      const scope = userScopeRef.current;
+      const defaultSettings = getDefaultAutoPaySettings();
+      if (
+        remote.autoPaySettings &&
+        (remote.autoPaySettings.daysBefore !== defaultSettings.daysBefore ||
+          remote.autoPaySettings.preset !== defaultSettings.preset)
+      ) {
+        setAutoPaySettings(remote.autoPaySettings);
+        saveAutoPaySettingsForUser(scope, remote.autoPaySettings);
+      }
+      if (remote.dismissedReminderKeys.length > 0) {
+        setDismissedFinanceReminderKeys((prev) => {
+          const remoteFiltered = remote.dismissedReminderKeys.filter(
+            (k) => !restoringReminderKeysRef.current.has(k)
+          );
+          const next = Array.from(new Set([...prev, ...remoteFiltered])).slice(0, 200);
+          saveDismissedFinanceReminderKeysForUser(scope, next);
+          return next;
+        });
+      }
+      if (remote.autoPayMandates.length > 0) {
+        setStoredAutoPayMandates((prev) => {
+          const next = mergeStoredAndExtractedMandates(prev, remote.autoPayMandates);
+          saveStoredAutoPayMandatesForUser(scope, next);
+          return next;
+        });
+      }
+      if (remote.mobileRecharges.length > 0) {
+        setStoredMobileRecharges((prev) => {
+          const next = mergeStoredAndExtractedRecharges(prev, remote.mobileRecharges);
+          saveStoredMobileRechargesForUser(scope, next);
+          return next;
+        });
+      }
+      if (Array.isArray(remote.paymentOffers) && remote.paymentOffers.length > 0) {
+        setStoredPaymentOffers((prev) => {
+          const next = mergeStoredAndExtractedPaymentOffers(prev, remote.paymentOffers);
+          saveStoredPaymentOffersForUser(scope, next);
+          return next;
+        });
       }
     });
 
@@ -922,19 +2545,28 @@ export default function App() {
     return () => {
       unsubscribeStandalone();
       unsubscribeUser();
+      teardownFirestoreListeners();
       unsubscribe();
       digestCancelSpeechRef.current?.();
       stopDigestSpeech();
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setFeedbackToast(msg);
-    window.setTimeout(() => {
-      setFeedbackToast((curr) => (curr === msg ? null : curr));
+    toastTimerRef.current = window.setTimeout(() => {
+      toastTimerRef.current = null;
+      setFeedbackToast(null);
     }, 2800);
-  };
+  }, []);
 
   // Active messages combine live Gmail (if connected) + simulated incoming SMS + Demo SMS/Email
   const activeMessages = useMemo(() => {
@@ -946,18 +2578,369 @@ export default function App() {
     return [...liveGmailMessages, ...simFiltered, ...demoFiltered];
   }, [liveGmailMessages, simulatedSmsMessages, smsMode]);
 
+  const savedIdSet = useMemo(() => new Set(savedMessageIds), [savedMessageIds]);
+  const manualSpamIdSet = useMemo(
+    () => new Set(manualSpamMessageIds),
+    [manualSpamMessageIds]
+  );
+  const restoredNonSpamIdSet = useMemo(
+    () => new Set(restoredNonSpamMessageIds),
+    [restoredNonSpamMessageIds]
+  );
+  const deletedIdSet = useMemo(() => new Set(deletedMessageIds), [deletedMessageIds]);
+
+  const nonDeletedMessages = useMemo(
+    () => activeMessages.filter((m) => !deletedIdSet.has(m.id)),
+    [activeMessages, deletedIdSet]
+  );
+
+  const { mereMessages, spamEntries, spamClassificationById } = useMemo(() => {
+    const mere: VaaniMessage[] = [];
+    const spam: Array<{ message: VaaniMessage; classification: SpamClassificationResult }> =
+      [];
+    const classMap = new Map<string, SpamClassificationResult>();
+    const options = {
+      manualSpamIds: manualSpamIdSet,
+      restoredNonSpamIds: restoredNonSpamIdSet,
+    };
+
+    for (const msg of nonDeletedMessages) {
+      const res = classifyMessageSpam(msg, options);
+      classMap.set(msg.id, res);
+      if (res.isSpam) {
+        spam.push({ message: msg, classification: res });
+      } else {
+        mere.push(msg);
+      }
+    }
+
+    return {
+      mereMessages: mere,
+      spamEntries: spam,
+      spamClassificationById: classMap,
+    };
+  }, [nonDeletedMessages, manualSpamIdSet, restoredNonSpamIdSet]);
+
+  const savedMessages = useMemo(
+    () => mereMessages.filter((m) => savedIdSet.has(m.id)),
+    [mereMessages, savedIdSet]
+  );
+
+  const paymentTransactions = useMemo(
+    () => extractPaymentTransactions(mereMessages, smsMode),
+    [mereMessages, smsMode]
+  );
+
+  const extractedFinance = useMemo(
+    () =>
+      extractAutoPayAndRechargeRecords({
+        messages: mereMessages,
+        smsMode,
+        demoPaymentSms: DEMO_PAYMENT_SMS,
+        smartTransactions: smartExpenseState.transactions,
+        ingestedMessages: ingestedFinanceMessages,
+      }),
+    [mereMessages, smsMode, smartExpenseState.transactions, ingestedFinanceMessages]
+  );
+
+  const autoPayMandates = useMemo(
+    () => mergeStoredAndExtractedMandates(storedAutoPayMandates, extractedFinance.autoPayMandates),
+    [storedAutoPayMandates, extractedFinance.autoPayMandates]
+  );
+
+  const mobileRecharges = useMemo(
+    () => mergeStoredAndExtractedRecharges(storedMobileRecharges, extractedFinance.mobileRecharges),
+    [storedMobileRecharges, extractedFinance.mobileRecharges]
+  );
+
+  const extractedPaymentOffers = useMemo(
+    () =>
+      extractPaymentOffers({
+        messages: mereMessages,
+        smsMode,
+        demoOfferMessages: DEMO_CASHBACK_OFFER_MESSAGES,
+        smartTransactions: smartExpenseState.transactions,
+        ingestedMessages: ingestedFinanceMessages,
+      }),
+    [mereMessages, smsMode, smartExpenseState.transactions, ingestedFinanceMessages]
+  );
+
+  const paymentOffers = useMemo(
+    () => mergeStoredAndExtractedPaymentOffers(storedPaymentOffers, extractedPaymentOffers),
+    [storedPaymentOffers, extractedPaymentOffers]
+  );
+
+  const financeReminders = useMemo(
+    () =>
+      computeFinanceReminders({
+        autoPayMandates,
+        mobileRecharges,
+        settings: autoPaySettings,
+        dismissedKeys: dismissedFinanceReminderKeys,
+      }),
+    [autoPayMandates, mobileRecharges, autoPaySettings, dismissedFinanceReminderKeys]
+  );
+
+  const allFinanceReminders = useMemo(
+    () =>
+      computeFinanceReminders({
+        autoPayMandates,
+        mobileRecharges,
+        settings: autoPaySettings,
+        dismissedKeys: dismissedFinanceReminderKeys,
+        includeDismissed: true,
+      }),
+    [autoPayMandates, mobileRecharges, autoPaySettings, dismissedFinanceReminderKeys]
+  );
+
+  const { reminderByMessageId, homeVisibilityByMessageId } = useMemo(() => {
+    const remByMsgId = new Map<string, FinanceReminderRecord>();
+    const visMap: Record<string, MessageHomeVisibilityState> = {};
+    const activeMsgIdSet = new Set(mereMessages.map((m) => m.id));
+
+    for (const rem of allFinanceReminders) {
+      const linkedIds = Array.from(
+        new Set(
+          [...(rem.relatedMessageIds ?? []), rem.sourceMessageId].filter(
+            (id): id is string => typeof id === 'string' && activeMsgIdSet.has(id)
+          )
+        )
+      );
+      if (linkedIds.length === 0) continue;
+
+      let primaryId = linkedIds[0];
+      if (rem.reminderType === 'recharge') {
+        const expiryMsg = linkedIds.find((id) => {
+          const msg = mereMessages.find((m) => m.id === id);
+          return msg ? /expir/i.test(`${msg.title} ${msg.originalText}`) : false;
+        });
+        if (expiryMsg) {
+          primaryId = expiryMsg;
+        }
+      } else if (rem.sourceMessageId && activeMsgIdSet.has(rem.sourceMessageId)) {
+        primaryId = rem.sourceMessageId;
+      }
+
+      const status = rem.notificationStatus === 'active' ? 'visible' : 'hidden';
+      for (const msgId of linkedIds) {
+        remByMsgId.set(msgId, rem);
+        visMap[msgId] = {
+          status,
+          isPrimaryNotificationMessage: msgId === primaryId,
+          label: rem.title,
+        };
+      }
+    }
+
+    if (pinnedHomeMessageId && activeMsgIdSet.has(pinnedHomeMessageId)) {
+      visMap[pinnedHomeMessageId] = {
+        status: 'visible',
+        isPrimaryNotificationMessage: true,
+        label:
+          pinnedHomeMessageId === DEFAULT_PINNED_HOME_MESSAGE_ID
+            ? 'IRCTC Train Ticket Notification'
+            : 'Pinned Home Notification',
+      };
+    }
+
+    if (
+      pinnedHomeMessageId !== DEFAULT_PINNED_HOME_MESSAGE_ID &&
+      activeMsgIdSet.has(DEFAULT_PINNED_HOME_MESSAGE_ID) &&
+      !visMap[DEFAULT_PINNED_HOME_MESSAGE_ID]
+    ) {
+      visMap[DEFAULT_PINNED_HOME_MESSAGE_ID] = {
+        status: 'hidden',
+        isPrimaryNotificationMessage: true,
+        label: 'IRCTC Train Ticket Notification',
+      };
+    }
+
+    for (const hiddenPinId of hiddenPinnedMessageIds) {
+      if (
+        pinnedHomeMessageId !== hiddenPinId &&
+        activeMsgIdSet.has(hiddenPinId) &&
+        !visMap[hiddenPinId]
+      ) {
+        visMap[hiddenPinId] = {
+          status: 'hidden',
+          isPrimaryNotificationMessage: true,
+          label: 'Home Notification',
+        };
+      }
+    }
+
+    return {
+      reminderByMessageId: remByMsgId,
+      homeVisibilityByMessageId: visMap,
+    };
+  }, [
+    allFinanceReminders,
+    mereMessages,
+    pinnedHomeMessageId,
+    hiddenPinnedMessageIds,
+  ]);
+
+  useEffect(() => {
+    if (!backendFinanceHydratedRef.current) return;
+    const sig = JSON.stringify({
+      m: autoPayMandates.map((m) => `${m.id}:${m.paymentStatus}:${m.mandateStatus}:${m.nextPaymentDate}`),
+      r: mobileRecharges.map((r) => `${r.id}:${r.rechargeDate}:${r.expiryDate}`),
+      o: paymentOffers.map((o) => `${o.id}:${o.offerStatus}:${o.expiryDate ?? ''}`),
+    });
+    if (sig === lastBackendFinanceSyncSigRef.current) return;
+    lastBackendFinanceSyncSigRef.current = sig;
+    const timer = window.setTimeout(() => {
+      void syncFinanceRecordsToBackend({
+        autoPayMandates,
+        mobileRecharges,
+        paymentOffers,
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [autoPayMandates, mobileRecharges, paymentOffers]);
+
   const pinnedHomeMessage = useMemo(() => {
     if (!pinnedHomeMessageId) return undefined;
-    return activeMessages.find((m) => m.id === pinnedHomeMessageId);
-  }, [activeMessages, pinnedHomeMessageId]);
+    return mereMessages.find((m) => m.id === pinnedHomeMessageId);
+  }, [mereMessages, pinnedHomeMessageId]);
 
-  const applyPinnedHomeMessageId = (nextId: string | null) => {
+  const applyPinnedHomeMessageId = useCallback((nextId: string | null) => {
     const scope = userScopeRef.current;
     setPinnedHomeMessageId(nextId);
     savePinnedHomeMessageIdForUser(scope, nextId);
-  };
+  }, []);
 
-  const startPersonalisedAudioDigest = (overrideMode?: 'new_only' | 'all') => {
+  const handleToggleSaveMessage = useCallback(
+    (messageId: string) => {
+      const scope = userScopeRef.current;
+      let added = false;
+      setSavedMessageIds((prev) => {
+        const exists = prev.includes(messageId);
+        added = !exists;
+        const next = exists
+          ? prev.filter((id) => id !== messageId)
+          : [messageId, ...prev].slice(0, 500);
+        saveSavedMessageIdsForUser(scope, next);
+        return next;
+      });
+      showToast(added ? 'Saved to Saved Messages.' : 'Removed from Saved Messages.');
+    },
+    [showToast]
+  );
+
+  const handleMarkAsSpam = useCallback(
+    (messageId: string) => {
+      const scope = userScopeRef.current;
+      setRestoredNonSpamMessageIds((prev) => {
+        if (!prev.includes(messageId)) return prev;
+        const next = prev.filter((id) => id !== messageId);
+        saveRestoredNonSpamIdsForUser(scope, next);
+        return next;
+      });
+      setManualSpamMessageIds((prev) => {
+        if (prev.includes(messageId)) return prev;
+        const next = [messageId, ...prev].slice(0, 500);
+        saveManualSpamIdsForUser(scope, next);
+        return next;
+      });
+      if (pinnedHomeMessageIdRef.current === messageId) {
+        applyPinnedHomeMessageId(null);
+      }
+      showToast('Moved to Spam Messages.');
+    },
+    [applyPinnedHomeMessageId, showToast]
+  );
+
+  const handleRestoreFromSpam = useCallback(
+    (messageId: string) => {
+      const scope = userScopeRef.current;
+      setManualSpamMessageIds((prev) => {
+        if (!prev.includes(messageId)) return prev;
+        const next = prev.filter((id) => id !== messageId);
+        saveManualSpamIdsForUser(scope, next);
+        return next;
+      });
+      setRestoredNonSpamMessageIds((prev) => {
+        if (prev.includes(messageId)) return prev;
+        const next = [messageId, ...prev].slice(0, 500);
+        saveRestoredNonSpamIdsForUser(scope, next);
+        return next;
+      });
+      showToast('Restored to Mere Messages.');
+    },
+    [showToast]
+  );
+
+  const handleDeleteSpamPermanently = useCallback(
+    (messageId: string) => {
+      const scope = userScopeRef.current;
+      setDeletedMessageIds((prev) => {
+        if (prev.includes(messageId)) return prev;
+        const next = [messageId, ...prev].slice(0, 500);
+        saveDeletedMessageIdsForUser(scope, next);
+        return next;
+      });
+      setSavedMessageIds((prev) => {
+        if (!prev.includes(messageId)) return prev;
+        const next = prev.filter((id) => id !== messageId);
+        saveSavedMessageIdsForUser(scope, next);
+        return next;
+      });
+      setManualSpamMessageIds((prev) => {
+        if (!prev.includes(messageId)) return prev;
+        const next = prev.filter((id) => id !== messageId);
+        saveManualSpamIdsForUser(scope, next);
+        return next;
+      });
+      setRestoredNonSpamMessageIds((prev) => {
+        if (!prev.includes(messageId)) return prev;
+        const next = prev.filter((id) => id !== messageId);
+        saveRestoredNonSpamIdsForUser(scope, next);
+        return next;
+      });
+      if (pinnedHomeMessageIdRef.current === messageId) {
+        applyPinnedHomeMessageId(null);
+      }
+      showToast('Message permanently deleted.');
+    },
+    [applyPinnedHomeMessageId, showToast]
+  );
+
+  const handleToggleMessageHomeVisibility = useCallback(
+    (messageId: string) => {
+      const linkedReminder = reminderByMessageId.get(messageId);
+      if (linkedReminder) {
+        if (linkedReminder.notificationStatus === 'active') {
+          void handleDismissFinanceReminder(linkedReminder);
+        } else {
+          void handleRestoreFinanceReminder(linkedReminder);
+        }
+        return;
+      }
+
+      if (pinnedHomeMessageId === messageId) {
+        applyPinnedHomeMessageId(null);
+        setHiddenPinnedMessageIds((prev) =>
+          prev.includes(messageId) ? prev : [...prev, messageId]
+        );
+        showToast('Removed from Home Screen. Message stays in Mere Messages.');
+      } else {
+        applyPinnedHomeMessageId(messageId);
+        setHiddenPinnedMessageIds((prev) => prev.filter((id) => id !== messageId));
+        showToast('Notification restored to Home Screen.');
+      }
+    },
+    [
+      reminderByMessageId,
+      handleDismissFinanceReminder,
+      handleRestoreFinanceReminder,
+      pinnedHomeMessageId,
+      applyPinnedHomeMessageId,
+      showToast,
+    ]
+  );
+
+  const startPersonalisedAudioDigest = async (overrideMode?: 'new_only' | 'all') => {
     if (audioDigestPrefs.selectedFeatureIds.length === 0) {
       setDigestQueue([]);
       setDigestSkippedCount(0);
@@ -966,20 +2949,39 @@ export default function App() {
       return;
     }
 
+    const needsNewsletters =
+      audioDigestPrefs.selectedFeatureIds.includes('newsletter_reader');
+    const needsOffers = audioDigestPrefs.selectedFeatureIds.includes('offerbox');
+
+    const [loadedDemoNewsletters, loadedDemoOffers] = await Promise.all([
+      needsNewsletters && demoNewsletters.length === 0
+        ? ensureDemoNewsletters()
+        : Promise.resolve(demoNewsletters),
+      needsOffers && demoOffers.length === 0
+        ? ensureDemoOffers()
+        : Promise.resolve(demoOffers),
+    ]);
+
+    const digestNewsletters = [...liveNewsletters, ...loadedDemoNewsletters];
+    const digestOffers = [...liveExtractedOffers, ...loadedDemoOffers];
+
     const built = buildPersonalisedAudioDigest({
       preferences: audioDigestPrefs,
       playedIds: audioPlayedIds,
       language,
-      messages: activeMessages,
+      messages: mereMessages,
       deadlines,
       conversations,
       customTrackers,
       watchAlerts,
       watchEvents,
-      newsletters: combinedNewsletters,
-      offers: combinedOffers,
+      newsletters: digestNewsletters,
+      offers: digestOffers,
       smsMode,
       smartExpenseState,
+      autoPayMandates,
+      mobileRecharges,
+      financeReminders,
       overrideListeningMode: overrideMode,
     });
 
@@ -1015,7 +3017,7 @@ export default function App() {
       );
       return;
     }
-    startPersonalisedAudioDigest();
+    void startPersonalisedAudioDigest();
   };
 
   const pauseAudioDigest = () => {
@@ -1063,7 +3065,33 @@ export default function App() {
   const currentScreen = currentEntry.screen;
   const canGoBack = navStack.length > 1;
 
-  const pushScreen = (entry: NavEntry) => {
+  useEffect(() => {
+    if (currentScreen === 'newsletter-detail' && currentEntry.newsletterId) {
+      markNewsletterAsRead(currentEntry.newsletterId);
+    }
+  }, [currentScreen, currentEntry.newsletterId]);
+
+  useEffect(() => {
+    if (
+      (currentScreen === 'newsletter-reader' || currentScreen === 'newsletter-detail') &&
+      demoNewsletters.length === 0
+    ) {
+      void ensureDemoNewsletters();
+    } else if (
+      (currentScreen === 'offerbox' || currentScreen === 'offerbox-detail') &&
+      demoOffers.length === 0
+    ) {
+      void ensureDemoOffers();
+    }
+  }, [
+    currentScreen,
+    demoNewsletters.length,
+    demoOffers.length,
+    ensureDemoNewsletters,
+    ensureDemoOffers,
+  ]);
+
+  const pushScreen = useCallback((entry: NavEntry) => {
     stopSpeaking();
     setNavStack((prev) => {
       const top = prev[prev.length - 1];
@@ -1074,30 +3102,32 @@ export default function App() {
         top.conversationId === entry.conversationId &&
         top.trackerId === entry.trackerId &&
         top.newsletterId === entry.newsletterId &&
-        top.offerId === entry.offerId
+        top.offerId === entry.offerId &&
+        top.moneyTab === entry.moneyTab &&
+        top.sponsoredBrandId === entry.sponsoredBrandId
       ) {
         return prev;
       }
       return [...prev, entry];
     });
-  };
+  }, []);
 
-  const switchMainTab = (screen: ScreenName) => {
+  const switchMainTab = useCallback((screen: ScreenName) => {
     stopSpeaking();
     setNavStack([{ screen }]);
-  };
+  }, []);
 
-  const goBack = () => {
+  const goBack = useCallback(() => {
     stopSpeaking();
     setNavStack((prev) => (prev.length > 1 ? prev.slice(0, -1) : [{ screen: 'home' }]));
-  };
+  }, []);
 
-  const goHome = () => {
+  const goHome = useCallback(() => {
     stopSpeaking();
     setNavStack([{ screen: 'home' }]);
-  };
+  }, []);
 
-  const openVoiceModal = (opts: {
+  const openVoiceModal = useCallback((opts: {
     mode: 'voice' | 'type';
     initialQuestion?: string;
     focusedMessageId?: string;
@@ -1108,7 +3138,86 @@ export default function App() {
     setVoiceFocusedMessageId(opts.focusedMessageId);
     setVoiceActiveConversationId(opts.conversationId);
     setVoiceOpen(true);
-  };
+  }, []);
+
+  const handleHomeStartVoice = useCallback(() => {
+    openVoiceModal({ mode: 'voice' });
+  }, [openVoiceModal]);
+
+  const handleHomeStartTyping = useCallback(() => {
+    openVoiceModal({ mode: 'type' });
+  }, [openVoiceModal]);
+
+  const handleHomeRunExampleQuestion = useCallback(
+    (q: string) => {
+      openVoiceModal({ mode: 'voice', initialQuestion: q });
+    },
+    [openVoiceModal]
+  );
+
+  const handleHomeOpenCustomTracker = useCallback(
+    (trackerId?: string) => {
+      pushScreen({ screen: 'custom-space', trackerId });
+    },
+    [pushScreen]
+  );
+
+  const handleHomeOpenMessage = useCallback(
+    (messageId: string) => {
+      pushScreen({ screen: 'message-detail', messageId });
+    },
+    [pushScreen]
+  );
+
+  const handleHomeDismissPinnedMessage = useCallback(() => {
+    const currentPinned = pinnedHomeMessageIdRef.current;
+    if (currentPinned) {
+      setHiddenPinnedMessageIds((prev) =>
+        prev.includes(currentPinned) ? prev : [...prev, currentPinned]
+      );
+    }
+    applyPinnedHomeMessageId(null);
+    showToast('Dismissed from homepage. Message remains in Mere Messages.');
+  }, [applyPinnedHomeMessageId, showToast]);
+
+  const handleHomeHideFeature = useCallback(
+    (featureId: string) => {
+      applyHiddenFeatures((prev) =>
+        prev.includes(featureId) ? prev : [...prev, featureId]
+      );
+      showToast('Hidden from homepage. Manage anytime in Hidden.');
+    },
+    [applyHiddenFeatures, showToast]
+  );
+
+  const handleHomeNavigate = useCallback(
+    (
+      target:
+        | 'messages'
+        | 'saved-messages'
+        | 'spam-messages'
+        | 'updates'
+        | 'deadlines'
+        | 'languages'
+        | 'accounts'
+        | 'money-summary'
+        | 'custom-space'
+        | 'message-watch'
+        | 'family-connect'
+        | 'newsletter-reader'
+        | 'offerbox'
+    ) => {
+      pushScreen({ screen: target });
+    },
+    [pushScreen]
+  );
+
+  const handleOpenSponsoredStore = useCallback(
+    (sponsoredBrandId: string) => {
+      pushScreen({ screen: 'sponsored-store', sponsoredBrandId });
+    },
+    [pushScreen]
+  );
 
   const handleSaveAssistantTurn = (
     userText: string,
@@ -1234,69 +3343,120 @@ export default function App() {
     );
   };
 
+  const refreshFromBackendSession = async (autoSyncId?: string | null) => {
+    const sess = await fetchAuthSession();
+    setSessionInfo(sess);
+    setMobileVerification(sess.mobileVerification ?? null);
+
+    if (sess.authenticated && sess.user) {
+      setSessionBannerDismissed(false);
+      setGmailDemoSimulated(false);
+      if (!firebaseUidRef.current) {
+        applyUserScopeChange(getUserStorageScope(sess.user.id, sess.user.email));
+      }
+      setGmailAccounts((prev) => {
+        const legacy = prev.filter((acc) => acc.slotName !== 'oauth_backend');
+        return [...sess.gmailAccounts, ...legacy];
+      });
+      if (autoSyncId) {
+        return syncBackendAccount(autoSyncId);
+      }
+      for (const acc of sess.gmailAccounts) {
+        if (acc.status === 'connected') {
+          void syncBackendAccount(acc.id).catch(() => {
+            // handled per account
+          });
+        }
+      }
+    }
+    return null;
+  };
+
+  const handleToggleRememberMe = (next: boolean) => {
+    setRememberMe(next);
+    try {
+      window.localStorage.setItem('vaanisetu_remember_me_v1', next ? 'true' : 'false');
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSignInWithGoogle = async () => {
+    setSigningInWithGoogle(true);
+    setAuthError(null);
+    try {
+      const result = await startGoogleOAuthPopup({
+        purpose: 'login',
+        rememberMe,
+      });
+      await refreshFromBackendSession(result.accountId ?? null);
+      showToast(`Signed in as ${result.email || 'Google user'}`);
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Google Sign-In was cancelled or blocked.';
+      setAuthError(msg);
+    } finally {
+      setSigningInWithGoogle(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setSigningOut(true);
+    setAuthError(null);
+    try {
+      await logoutVaaniSession();
+      const backendIds = new Set(
+        gmailAccountsRef.current
+          .filter((acc) => acc.slotName === 'oauth_backend')
+          .map((acc) => acc.id)
+      );
+      setSessionInfo({
+        authenticated: false,
+        sessionExpired: false,
+        user: null,
+        session: null,
+        csrfToken: null,
+        gmailAccounts: [],
+        mobileVerification: null,
+      });
+      setMobileVerification(null);
+      setGmailAccounts((prev) => prev.filter((acc) => acc.slotName !== 'oauth_backend'));
+      setLiveGmailMessagesByAccount((prev) => {
+        const next = { ...prev };
+        backendIds.forEach((id) => delete next[id]);
+        return next;
+      });
+      setLiveNewslettersByAccount((prev) => {
+        const next = { ...prev };
+        backendIds.forEach((id) => delete next[id]);
+        return next;
+      });
+      if (!firebaseUidRef.current) {
+        applyUserScopeChange('guest');
+      }
+      showToast('Signed out of VaaniSetu');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Unable to sign out right now.');
+    } finally {
+      setSigningOut(false);
+    }
+  };
+
   const handleConnectNewGmail = async () => {
     setAddingGmailAccount(true);
     setAddGmailError(null);
     try {
-      const res = await connectGmailAccountOAuth();
-      setGmailDemoSimulated(false);
-
-      const existingByEmail = gmailAccountsRef.current.find(
-        (acc) =>
-          acc.id === res.accountId ||
-          acc.email.toLowerCase() === res.email.toLowerCase()
-      );
-
-      if (
-        existingByEmail &&
-        existingByEmail.slotName !== res.slotName &&
-        existingByEmail.slotName !== DEFAULT_FIREBASE_APP_NAME
-      ) {
-        await disconnectGmailAccountAuth(existingByEmail.slotName, existingByEmail.id);
-      }
-
-      const targetId = existingByEmail ? existingByEmail.id : res.accountId;
-      setAccountAccessToken(targetId, res.accessToken);
-
-      const nowIso = new Date().toISOString();
-      setGmailAccounts((prev) => {
-        if (existingByEmail) {
-          return prev.map((acc) =>
-            acc.id === existingByEmail.id
-              ? {
-                  ...acc,
-                  email: res.email,
-                  displayName: res.displayName ?? acc.displayName,
-                  slotName: res.slotName,
-                  status: 'connected',
-                  isLoading: true,
-                  error: null,
-                }
-              : acc
-          );
-        }
-        return [
-          ...prev,
-          {
-            id: targetId,
-            email: res.email,
-            displayName: res.displayName,
-            slotName: res.slotName,
-            status: 'connected',
-            isLoading: true,
-            error: null,
-            emailCount: 0,
-            newsletterCount: 0,
-            connectedAtIso: nowIso,
-          },
-        ];
+      const res = await startGoogleOAuthPopup({
+        purpose: 'connect_gmail',
+        rememberMe,
       });
-
-      const synced = await syncSingleGmailAccount(
-        { id: targetId, email: res.email },
-        res.accessToken
+      setGmailDemoSimulated(false);
+      const synced = await refreshFromBackendSession(res.accountId ?? null);
+      showToast(
+        synced
+          ? `${res.email || 'Gmail'} connected (${synced.messageCount} emails loaded)`
+          : `${res.email || 'Gmail'} connected`
       );
-      showToast(`${res.email} connected (${synced.messageCount} emails loaded)`);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : 'Google Sign-In was cancelled or blocked.';
@@ -1315,6 +3475,32 @@ export default function App() {
         acc.id === accountId ? { ...acc, isLoading: true, error: null } : acc
       )
     );
+
+    if (target.slotName === 'oauth_backend') {
+      try {
+        await startGoogleOAuthPopup({
+          purpose: 'reconnect_gmail',
+          rememberMe,
+          accountId: target.id,
+          loginHint: target.email,
+        });
+        const synced = await refreshFromBackendSession(target.id);
+        showToast(
+          synced
+            ? `${target.email} reconnected (${synced.messageCount} emails loaded)`
+            : `${target.email} reconnected`
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : 'Could not reconnect this Gmail account.';
+        setGmailAccounts((prev) =>
+          prev.map((acc) =>
+            acc.id === accountId ? { ...acc, isLoading: false, error: msg } : acc
+          )
+        );
+      }
+      return;
+    }
 
     try {
       const res = await connectGmailAccountOAuth({
@@ -1344,6 +3530,16 @@ export default function App() {
     const target = gmailAccountsRef.current.find((a) => a.id === accountId);
     if (!target) return;
 
+    if (target.slotName === 'oauth_backend') {
+      try {
+        const synced = await syncBackendAccount(accountId);
+        showToast(`Refreshed ${synced.messageCount} emails for ${target.email}`);
+      } catch {
+        // Error state and status updated on this account card
+      }
+      return;
+    }
+
     const token = getAccountAccessToken(accountId);
     if (!token) {
       await handleReconnectGmailAccount(accountId);
@@ -1370,6 +3566,16 @@ export default function App() {
 
     await Promise.allSettled(
       accounts.map(async (acc) => {
+        if (acc.slotName === 'oauth_backend') {
+          try {
+            await syncBackendAccount(acc.id);
+            refreshedCount += 1;
+          } catch {
+            expiredCount += 1;
+          }
+          return;
+        }
+
         const token = getAccountAccessToken(acc.id);
         if (!token) {
           expiredCount += 1;
@@ -1401,7 +3607,7 @@ export default function App() {
         `Refreshed ${refreshedCount} account(s). ${expiredCount} need reconnect.`
       );
     } else if (expiredCount > 0) {
-      showToast('Sessions expired after reload. Tap Reconnect on an account.');
+      showToast('Some accounts need attention. Tap Reconnect on an account.');
     }
   };
 
@@ -1409,9 +3615,34 @@ export default function App() {
     const target = gmailAccountsRef.current.find((a) => a.id === accountId);
     if (!target) return;
 
-    await disconnectGmailAccountAuth(target.slotName, target.id);
+    const remainingAccounts = gmailAccountsRef.current.filter((acc) => acc.id !== accountId);
+    const activeUid = firebaseUidRef.current;
+    if (isFirestoreSessionReady(activeUid) && firestoreReadyRef.current.gmail) {
+      try {
+        syncedGmailIdsRef.current = await syncGmailAccountsToFirestore(
+          activeUid,
+          remainingAccounts,
+          syncedGmailIdsRef.current
+        );
+      } catch (err) {
+        console.error('Failed to remove Gmail account from Firestore:', err);
+      }
+    }
 
-    setGmailAccounts((prev) => prev.filter((acc) => acc.id !== accountId));
+    if (target.slotName === 'oauth_backend') {
+      try {
+        await disconnectBackendGmailAccount(target.id);
+      } catch (err) {
+        setAddGmailError(
+          err instanceof Error ? err.message : 'Unable to disconnect Gmail account.'
+        );
+        return;
+      }
+    } else {
+      await disconnectGmailAccountAuth(target.slotName, target.id);
+    }
+
+    setGmailAccounts(remainingAccounts);
     setLiveGmailMessagesByAccount((prev) => {
       const next = { ...prev };
       delete next[accountId];
@@ -1429,17 +3660,44 @@ export default function App() {
     showToast(`Disconnected ${target.email}`);
   };
 
+  const handleSendMobileOtpAction = async (countryCode: string, phoneNumber: string) => {
+    const result = await sendMobileOtp(countryCode, phoneNumber);
+    showToast(`OTP sent to ${result.maskedPhone}`);
+    return result;
+  };
+
+  const handleVerifyMobileOtpAction = async (
+    countryCode: string,
+    phoneNumber: string,
+    otp: string
+  ) => {
+    const verified = await verifyMobileOtp(countryCode, phoneNumber, otp);
+    setMobileVerification(verified);
+    setSessionInfo((prev) => (prev ? { ...prev, mobileVerification: verified } : prev));
+    showToast('Mobile number verified successfully');
+    return verified;
+  };
+
+  const handleDisconnectMobileAction = async () => {
+    await disconnectMobileNumber();
+    setMobileVerification(null);
+    setSessionInfo((prev) => (prev ? { ...prev, mobileVerification: null } : prev));
+    showToast('Verified mobile number disconnected');
+  };
+
   const handleRefreshNewsletters = async () => {
     const accounts = gmailAccountsRef.current;
     if (accounts.length === 0) return;
 
-    const accountsWithTokens = accounts
-      .map((acc) => ({ acc, token: getAccountAccessToken(acc.id) }))
-      .filter((pair): pair is { acc: ConnectedGmailAccount; token: string } =>
-        Boolean(pair.token)
-      );
+    const refreshTargets = accounts
+      .map((acc) => ({
+        acc,
+        isBackend: acc.slotName === 'oauth_backend',
+        token: acc.slotName === 'oauth_backend' ? null : getAccountAccessToken(acc.id),
+      }))
+      .filter((t) => t.isBackend || Boolean(t.token));
 
-    if (accountsWithTokens.length === 0) {
+    if (refreshTargets.length === 0) {
       setNewslettersError(
         'Gmail sessions need reconnection in Connected Accounts to refresh live newsletters.'
       );
@@ -1450,10 +3708,12 @@ export default function App() {
     setNewslettersError(null);
     try {
       const settled = await Promise.allSettled(
-        accountsWithTokens.map(async ({ acc, token }) => {
-          const items = await fetchLiveGmailNewsletters(token, {
-            sourceAccount: { id: acc.id, email: acc.email },
-          });
+        refreshTargets.map(async ({ acc, isBackend, token }) => {
+          const items = isBackend
+            ? await fetchBackendGmailNewsletters(acc.id)
+            : await fetchLiveGmailNewsletters(token!, {
+                sourceAccount: { id: acc.id, email: acc.email },
+              });
           setLiveNewslettersByAccount((prev) => ({
             ...prev,
             [acc.id]: items,
@@ -1480,14 +3740,20 @@ export default function App() {
   const handleSearchNewslettersByDate = async (dateKey: string) => {
     setNewsletterDatePreset('custom');
     setNewsletterDateFilter(dateKey);
-    const localMatches = combinedNewsletters.filter((n) => n.dateKey === dateKey);
-    const accountsWithTokens = gmailAccountsRef.current
-      .map((acc) => ({ acc, token: getAccountAccessToken(acc.id) }))
-      .filter((pair): pair is { acc: ConnectedGmailAccount; token: string } =>
-        Boolean(pair.token)
-      );
+    const resolvedDemoNewsletters =
+      demoNewsletters.length > 0 ? demoNewsletters : await ensureDemoNewsletters();
+    const localMatches = [...liveNewsletters, ...resolvedDemoNewsletters].filter(
+      (n) => n.dateKey === dateKey
+    );
+    const searchTargets = gmailAccountsRef.current
+      .map((acc) => ({
+        acc,
+        isBackend: acc.slotName === 'oauth_backend',
+        token: acc.slotName === 'oauth_backend' ? null : getAccountAccessToken(acc.id),
+      }))
+      .filter((t) => t.isBackend || Boolean(t.token));
 
-    if (accountsWithTokens.length === 0) {
+    if (searchTargets.length === 0) {
       setNewsletterDateResults(localMatches);
       return;
     }
@@ -1496,11 +3762,13 @@ export default function App() {
     setNewslettersError(null);
     try {
       const settled = await Promise.allSettled(
-        accountsWithTokens.map(({ acc, token }) =>
-          fetchLiveGmailNewsletters(token, {
-            date: dateKey,
-            sourceAccount: { id: acc.id, email: acc.email },
-          })
+        searchTargets.map(({ acc, isBackend, token }) =>
+          isBackend
+            ? fetchBackendGmailNewsletters(acc.id, { date: dateKey })
+            : fetchLiveGmailNewsletters(token!, {
+                date: dateKey,
+                sourceAccount: { id: acc.id, email: acc.email },
+              })
         )
       );
       const liveItems: NewsletterItem[] = [];
@@ -1515,7 +3783,7 @@ export default function App() {
           }
         }
       }
-      const demoMatches = demoNewsletters.filter((n) => n.dateKey === dateKey);
+      const demoMatches = resolvedDemoNewsletters.filter((n) => n.dateKey === dateKey);
       setNewsletterDateResults([...liveItems, ...demoMatches]);
     } catch (err) {
       setNewslettersError(
@@ -1527,8 +3795,21 @@ export default function App() {
     }
   };
 
-  const copy = getUiCopy(language);
-  const langMeta = SUPPORTED_LANGUAGES.find((l) => l.code === language);
+  const copy = useMemo(() => getUiCopy(language), [language]);
+  const langMeta = useMemo(
+    () => SUPPORTED_LANGUAGES.find((l) => l.code === language),
+    [language]
+  );
+
+  const { watchActiveCount, watchReceivedCount } = useMemo(() => {
+    let active = 0;
+    let received = 0;
+    for (const a of watchAlerts) {
+      if (a.status === 'active') active += 1;
+      if (a.matchedMessageIds.length > 0) received += 1;
+    }
+    return { watchActiveCount: active, watchReceivedCount: received };
+  }, [watchAlerts]);
 
   const getScreenTitle = (): string => {
     switch (currentScreen) {
@@ -1536,6 +3817,10 @@ export default function App() {
         return 'VaaniSetu';
       case 'messages':
         return copy.myMessages;
+      case 'saved-messages':
+        return 'Saved Messages';
+      case 'spam-messages':
+        return 'Spam Messages';
       case 'message-detail':
         return 'Message Details';
       case 'updates':
@@ -1566,6 +3851,12 @@ export default function App() {
         return 'OfferBox (Offers Padhein)';
       case 'offerbox-detail':
         return 'Offer Details';
+      case 'sponsored-store': {
+        const biz =
+          SPONSORED_LOCAL_BUSINESSES[currentEntry.sponsoredBrandId ?? 'vatika-sitamarhi'] ??
+          VATIKA_SITAMARHI_BUSINESS;
+        return `${biz.brandName} – ${biz.cityLabel.split(',')[0].trim()}`;
+      }
       case 'hidden-features':
         return 'Hidden Features';
       default:
@@ -1574,8 +3865,10 @@ export default function App() {
   };
 
   const selectedMessage = currentEntry.messageId
-    ? activeMessages.find((m) => m.id === currentEntry.messageId) ??
-      DEMO_MESSAGES.find((m) => m.id === currentEntry.messageId)
+    ? nonDeletedMessages.find((m) => m.id === currentEntry.messageId) ??
+      (!deletedIdSet.has(currentEntry.messageId)
+        ? DEMO_MESSAGES.find((m) => m.id === currentEntry.messageId)
+        : undefined)
     : undefined;
 
   const selectedNewsletter = currentEntry.newsletterId
@@ -1592,28 +3885,33 @@ export default function App() {
     : undefined;
 
   const voiceFocusedMessage = voiceFocusedMessageId
-    ? activeMessages.find((m) => m.id === voiceFocusedMessageId)
+    ? mereMessages.find((m) => m.id === voiceFocusedMessageId)
     : undefined;
 
   const voiceExistingHistory = voiceActiveConversationId
     ? conversations.find((c) => c.id === voiceActiveConversationId)?.turns
     : undefined;
 
-  const bottomNavItems: Array<{
-    id: ScreenName;
-    label: string;
-    icon: React.ReactNode;
-  }> = [
-    { id: 'home', label: copy.home, icon: <Home className="w-5 h-5" /> },
-    {
-      id: 'messages',
-      label: copy.messages,
-      icon: <MessageSquareText className="w-5 h-5" />,
-    },
-    { id: 'updates', label: copy.updates, icon: <AlertCircle className="w-5 h-5" /> },
-    { id: 'deadlines', label: 'Deadlines', icon: <CalendarClock className="w-5 h-5" /> },
-    { id: 'history', label: copy.history, icon: <History className="w-5 h-5" /> },
-  ];
+  const bottomNavItems = useMemo<
+    Array<{
+      id: ScreenName;
+      label: string;
+      icon: React.ReactNode;
+    }>
+  >(
+    () => [
+      { id: 'home', label: copy.home, icon: <Home className="w-5 h-5" /> },
+      {
+        id: 'messages',
+        label: copy.messages,
+        icon: <MessageSquareText className="w-5 h-5" />,
+      },
+      { id: 'updates', label: copy.updates, icon: <AlertCircle className="w-5 h-5" /> },
+      { id: 'deadlines', label: 'Deadlines', icon: <CalendarClock className="w-5 h-5" /> },
+      { id: 'history', label: copy.history, icon: <History className="w-5 h-5" /> },
+    ],
+    [copy]
+  );
 
   const isNavTabActive = (tabId: ScreenName) => {
     if (currentScreen === tabId) return true;
@@ -1644,9 +3942,7 @@ export default function App() {
             onClick={goHome}
             className="flex items-center gap-3 px-2 py-1 text-left"
           >
-            <div className="w-10 h-10 rounded-2xl bg-teal-700 text-white flex items-center justify-center font-extrabold text-lg shrink-0">
-              V
-            </div>
+            <VaaniSetuLogo className="w-11 h-11" />
             <div>
               <span className="text-xl font-extrabold tracking-tight text-slate-900 block">
                 VaaniSetu
@@ -1741,9 +4037,7 @@ export default function App() {
                 <span className="hidden sm:inline">{copy.back}</span>
               </button>
             ) : (
-              <div className="md:hidden w-8 h-8 rounded-xl bg-teal-700 text-white flex items-center justify-center font-extrabold text-sm">
-                V
-              </div>
+              <VaaniSetuLogo className="md:hidden w-9 h-9" />
             )}
           </div>
 
@@ -1852,86 +4146,160 @@ export default function App() {
             digestStatus !== 'idle' ? 'pb-44 md:pb-32' : 'pb-24 md:pb-10'
           }`}
         >
+          {sessionInfo?.sessionExpired &&
+            !sessionInfo.authenticated &&
+            !sessionBannerDismissed &&
+            currentScreen !== 'accounts' && (
+              <div
+                role="alert"
+                className="mb-4 p-3.5 rounded-2xl bg-amber-50 border border-amber-200 flex flex-wrap items-center justify-between gap-3 text-sm text-amber-950"
+              >
+                <div className="flex items-center gap-2.5">
+                  <AlertCircle className="w-5 h-5 text-amber-700 shrink-0" />
+                  <span>
+                    Your VaaniSetu session expired. Sign in with Google to restore your connected Gmail accounts.
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => pushScreen({ screen: 'accounts' })}
+                    className="min-h-[36px] px-3.5 rounded-xl bg-amber-700 hover:bg-amber-800 text-white font-bold text-xs transition-colors"
+                  >
+                    Sign In
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSessionBannerDismissed(true)}
+                    className="min-h-[36px] px-2.5 rounded-xl hover:bg-amber-100 text-amber-900 font-semibold text-xs"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              </div>
+            )}
           {currentScreen === 'home' && (
             <HomeScreen
               language={language}
-              messages={activeMessages}
+              messages={mereMessages}
+              transactions={paymentTransactions}
+              savedCount={savedMessages.length}
+              spamCount={spamEntries.length}
               deadlines={deadlines}
               customTrackers={customTrackers}
               hiddenFeatureIds={hiddenFeatureIds}
-              watchActiveCount={watchAlerts.filter((a) => a.status === 'active').length}
-              watchReceivedCount={
-                watchAlerts.filter((a) => a.matchedMessageIds.length > 0).length
-              }
+              watchActiveCount={watchActiveCount}
+              watchReceivedCount={watchReceivedCount}
               gmailMode={gmailMode}
               connectedGmailEmails={connectedGmailEmails}
               smsMode={smsMode}
               pinnedMessage={pinnedHomeMessage}
-              onStartVoice={() => openVoiceModal({ mode: 'voice' })}
-              onStartTyping={() => openVoiceModal({ mode: 'type' })}
-              onRunExampleQuestion={(q) =>
-                openVoiceModal({ mode: 'voice', initialQuestion: q })
-              }
-              onOpenCustomTracker={(trackerId) =>
-                pushScreen({ screen: 'custom-space', trackerId })
-              }
-              onOpenMessage={(messageId) =>
-                pushScreen({ screen: 'message-detail', messageId })
-              }
-              onDismissPinnedMessage={() => {
-                applyPinnedHomeMessageId(null);
-                showToast('Dismissed from homepage. Message remains in Mere Messages.');
-              }}
-              onHideFeature={(featureId) => {
-                applyHiddenFeatures((prev) =>
-                  prev.includes(featureId) ? prev : [...prev, featureId]
-                );
-                showToast('Hidden from homepage. Manage anytime in Hidden.');
-              }}
-              onNavigate={(target) => {
-                pushScreen({ screen: target });
-              }}
+              financeReminders={financeReminders}
+              onStartVoice={handleHomeStartVoice}
+              onStartTyping={handleHomeStartTyping}
+              onRunExampleQuestion={handleHomeRunExampleQuestion}
+              onOpenCustomTracker={handleHomeOpenCustomTracker}
+              onOpenMessage={handleHomeOpenMessage}
+              onDismissPinnedMessage={handleHomeDismissPinnedMessage}
+              onOpenFinanceTab={(tab) => pushScreen({ screen: 'money-summary', moneyTab: tab })}
+              onDismissFinanceReminder={handleDismissFinanceReminder}
+              onHideFeature={handleHomeHideFeature}
+              onOpenSponsoredStore={handleOpenSponsoredStore}
+              onNavigate={handleHomeNavigate}
             />
           )}
 
+          {currentScreen !== 'home' && (
+            <Suspense fallback={<ScreenSuspenseFallback />}>
+
           {currentScreen === 'messages' && (
             <MessagesScreen
-              messages={activeMessages}
+              messages={mereMessages}
               selectedCategory={messageCategory}
               onSelectCategory={setMessageCategory}
               language={language}
               speechRate={speechRate}
+              savedMessageIds={savedIdSet}
+              onToggleSaveMessage={handleToggleSaveMessage}
+              onMarkAsSpam={handleMarkAsSpam}
+              homeVisibilityByMessageId={homeVisibilityByMessageId}
+              onToggleHomeVisibility={handleToggleMessageHomeVisibility}
               onOpenMessage={(messageId) =>
                 pushScreen({ screen: 'message-detail', messageId })
               }
             />
           )}
 
-          {currentScreen === 'message-detail' && selectedMessage && (
-            <MessageDetailScreen
-              message={selectedMessage}
+          {currentScreen === 'saved-messages' && (
+            <SavedMessagesScreen
+              messages={savedMessages}
               language={language}
               speechRate={speechRate}
-              isShownOnHomepage={pinnedHomeMessageId === selectedMessage.id}
-              onToggleShowOnHomepage={(messageId) => {
-                if (pinnedHomeMessageId === messageId) {
-                  applyPinnedHomeMessageId(null);
-                  showToast('Removed from homepage. Message stays in Mere Messages.');
-                } else {
-                  applyPinnedHomeMessageId(messageId);
-                  showToast('Shown on homepage for quick access');
-                }
-              }}
-              onAskFollowUp={(msg) =>
-                openVoiceModal({ mode: 'voice', focusedMessageId: msg.id })
+              onRemoveSaved={handleToggleSaveMessage}
+              onOpenMessage={(messageId) =>
+                pushScreen({ screen: 'message-detail', messageId })
               }
-              onOpenDeadlines={() => switchMainTab('deadlines')}
+              onOpenMereMessages={() => switchMainTab('messages')}
             />
           )}
 
+          {currentScreen === 'spam-messages' && (
+            <SpamMessagesScreen
+              spamEntries={spamEntries}
+              onOpenMessage={(messageId) =>
+                pushScreen({ screen: 'message-detail', messageId })
+              }
+              onRestoreToMereMessages={handleRestoreFromSpam}
+              onDeletePermanently={handleDeleteSpamPermanently}
+              onOpenMereMessages={() => switchMainTab('messages')}
+            />
+          )}
+
+          {currentScreen === 'message-detail' && selectedMessage && (() => {
+            const detailVis = homeVisibilityByMessageId[selectedMessage.id];
+            const linkedReminder = reminderByMessageId.get(selectedMessage.id);
+            const isShown =
+              detailVis !== undefined
+                ? detailVis.status === 'visible'
+                : pinnedHomeMessageId === selectedMessage.id;
+            const spamInfo = spamClassificationById.get(selectedMessage.id);
+            const isMsgSpam = Boolean(spamInfo?.isSpam);
+
+            return (
+              <MessageDetailScreen
+                message={selectedMessage}
+                language={language}
+                speechRate={speechRate}
+                isShownOnHomepage={isShown}
+                isHomeNotification={Boolean(detailVis || pinnedHomeMessageId === selectedMessage.id)}
+                homeStatusDescription={
+                  linkedReminder
+                    ? linkedReminder.title
+                    : detailVis?.label
+                }
+                isSaved={savedIdSet.has(selectedMessage.id)}
+                isSpam={isMsgSpam}
+                spamReason={spamInfo?.reason}
+                onToggleSave={handleToggleSaveMessage}
+                onToggleSpam={(msgId) => {
+                  if (isMsgSpam) {
+                    handleRestoreFromSpam(msgId);
+                  } else {
+                    handleMarkAsSpam(msgId);
+                  }
+                }}
+                onToggleShowOnHomepage={handleToggleMessageHomeVisibility}
+                onAskFollowUp={(msg) =>
+                  openVoiceModal({ mode: 'voice', focusedMessageId: msg.id })
+                }
+                onOpenDeadlines={() => switchMainTab('deadlines')}
+              />
+            );
+          })()}
+
           {currentScreen === 'updates' && (
             <UpdatesScreen
-              messages={activeMessages}
+              messages={mereMessages}
               language={language}
               speechRate={speechRate}
               onOpenMessage={(messageId) =>
@@ -1972,10 +4340,15 @@ export default function App() {
               conversation={selectedConversation}
               language={language}
               speechRate={speechRate}
-              messages={activeMessages}
+              messages={mereMessages}
               deadlines={deadlines}
               watchAlerts={watchAlerts}
               watchEvents={watchEvents}
+              transactions={paymentTransactions}
+              autoPayMandates={autoPayMandates}
+              mobileRecharges={mobileRecharges}
+              paymentOffers={paymentOffers}
+              financeReminders={financeReminders}
               onContinueByVoice={(conv) =>
                 openVoiceModal({
                   mode: 'voice',
@@ -2006,11 +4379,21 @@ export default function App() {
 
           {currentScreen === 'accounts' && (
             <ConnectedAccountsScreen
+              sessionInfo={sessionInfo}
+              authConfig={authConfig}
+              rememberMe={rememberMe}
+              signingInWithGoogle={signingInWithGoogle}
+              signingOut={signingOut}
+              authError={authError}
               gmailMode={gmailMode}
               gmailAccounts={gmailAccounts}
               addingGmailAccount={addingGmailAccount}
               addGmailError={addGmailError}
               smsMode={smsMode}
+              mobileVerification={mobileVerification}
+              onToggleRememberMe={handleToggleRememberMe}
+              onSignInWithGoogle={handleSignInWithGoogle}
+              onSignOut={handleSignOut}
               onConnectNewGmail={handleConnectNewGmail}
               onRefreshGmailAccount={handleRefreshGmailAccount}
               onRefreshAllGmailAccounts={handleRefreshAllGmailAccounts}
@@ -2036,17 +4419,28 @@ export default function App() {
                   return next;
                 });
               }}
+              onSendMobileOtp={handleSendMobileOtpAction}
+              onVerifyMobileOtp={handleVerifyMobileOtpAction}
+              onDisconnectMobile={handleDisconnectMobileAction}
             />
           )}
 
           {currentScreen === 'money-summary' && (
             <MoneySummaryScreen
-              messages={activeMessages}
+              messages={mereMessages}
               smsMode={smsMode}
               language={language}
               speechRate={speechRate}
+              initialTab={currentEntry.moneyTab}
               smartExpenseState={smartExpenseState}
               notificationRuntimeStatus={notificationRuntimeStatus}
+              autoPayMandates={autoPayMandates}
+              mobileRecharges={mobileRecharges}
+              paymentOffers={paymentOffers}
+              autoPaySettings={autoPaySettings}
+              financeReminders={financeReminders}
+              onUpdateAutoPaySettings={applyAutoPaySettings}
+              onIngestFinanceMessage={handleIngestFinanceMessage}
               onTogglePaymentApp={(appId: PaymentAppId) => {
                 applySmartExpenseState((prev) => ({
                   ...prev,
@@ -2176,7 +4570,7 @@ export default function App() {
             <CustomSpaceScreen
               trackers={customTrackers}
               initialTrackerId={currentEntry.trackerId}
-              messages={activeMessages}
+              messages={mereMessages}
               deadlines={deadlines}
               smsMode={smsMode}
               language={language}
@@ -2235,7 +4629,7 @@ export default function App() {
               alerts={watchAlerts}
               events={watchEvents}
               prefs={watchPrefs}
-              messages={activeMessages}
+              messages={mereMessages}
               language={language}
               onSaveAlert={(alert) => {
                 setWatchAlerts((prev) => {
@@ -2330,12 +4724,16 @@ export default function App() {
               gmailMode={gmailMode}
               connectedGmailEmails={connectedGmailEmails}
               newsletters={combinedNewsletters}
+              readNewsletterIds={readNewsletterIds}
               newslettersLoading={newslettersLoading}
               newslettersError={newslettersError}
               activeDateFilter={newsletterDatePreset}
               customDateKey={newsletterDateFilter}
               customDateSearchResults={newsletterDateResults}
               customDateSearchLoading={newsletterDateSearchLoading}
+              listenLanguage={newsletterLanguage}
+              speechRate={speechRate}
+              userScope={userScope}
               onSelectPresetFilter={(preset) => {
                 setNewsletterDatePreset(preset);
                 setNewsletterDateFilter('');
@@ -2348,9 +4746,10 @@ export default function App() {
                 setNewsletterDateResults(null);
               }}
               onRefreshLiveNewsletters={handleRefreshNewsletters}
-              onOpenNewsletter={(newsletterId) =>
-                pushScreen({ screen: 'newsletter-detail', newsletterId })
-              }
+              onOpenNewsletter={(newsletterId) => {
+                markNewsletterAsRead(newsletterId);
+                pushScreen({ screen: 'newsletter-detail', newsletterId });
+              }}
             />
           )}
 
@@ -2358,8 +4757,10 @@ export default function App() {
             <NewsletterDetailScreen
               newsletter={selectedNewsletter}
               onBack={goBack}
-              defaultLanguage={language}
+              defaultLanguage={newsletterLanguage}
+              onChangeLanguage={setNewsletterLanguage}
               defaultSpeechRate={speechRate}
+              userScope={userScope}
             />
           )}
 
@@ -2368,6 +4769,7 @@ export default function App() {
               gmailMode={gmailMode}
               connectedGmailEmails={connectedGmailEmails}
               offers={combinedOffers}
+              hiddenOfferIds={hiddenOfferIds}
               selectedCategory={offerCategory}
               selectedDateFilter={offerDateFilter}
               onSelectCategory={setOfferCategory}
@@ -2375,11 +4777,24 @@ export default function App() {
               onOpenOffer={(offerId) =>
                 pushScreen({ screen: 'offerbox-detail', offerId })
               }
+              onHideOffer={applyHideOffer}
+              onRestoreOffer={applyRestoreOffer}
             />
           )}
 
           {currentScreen === 'offerbox-detail' && selectedOffer && (
             <OfferBoxDetailScreen offer={selectedOffer} onBack={goBack} />
+          )}
+
+          {currentScreen === 'sponsored-store' && (
+            <SponsoredStoreScreen
+              business={
+                SPONSORED_LOCAL_BUSINESSES[
+                  currentEntry.sponsoredBrandId ?? 'vatika-sitamarhi'
+                ] ?? VATIKA_SITAMARHI_BUSINESS
+              }
+              onBackHome={goHome}
+            />
           )}
 
           {currentScreen === 'hidden-features' && (
@@ -2393,6 +4808,8 @@ export default function App() {
               }}
               onReturnHome={goHome}
             />
+          )}
+            </Suspense>
           )}
         </main>
 
@@ -2431,47 +4848,60 @@ export default function App() {
       )}
 
       {/* Voice / Question Modal */}
-      <VoiceAssistantModal
-        isOpen={voiceOpen}
-        initialMode={voiceMode}
-        initialQuestion={voiceInitialQuestion}
-        focusedMessage={voiceFocusedMessage}
-        existingHistory={voiceExistingHistory}
-        language={language}
-        speechRate={speechRate}
-        autoSpeak={autoSpeak}
-        messages={activeMessages}
-        deadlines={deadlines}
-        watchAlerts={watchAlerts}
-        watchEvents={watchEvents}
-        onClose={() => {
-          setVoiceOpen(false);
-          setVoiceInitialQuestion(undefined);
-        }}
-        onReturnHome={() => {
-          setVoiceOpen(false);
-          setVoiceInitialQuestion(undefined);
-          goHome();
-        }}
-        onOpenMessage={(msgId) => {
-          setVoiceOpen(false);
-          setVoiceInitialQuestion(undefined);
-          pushScreen({ screen: 'message-detail', messageId: msgId });
-        }}
-        onSaveTurn={handleSaveAssistantTurn}
-      />
+      {voiceOpen && (
+        <Suspense fallback={null}>
+          <VoiceAssistantModal
+            isOpen={voiceOpen}
+            initialMode={voiceMode}
+            initialQuestion={voiceInitialQuestion}
+            focusedMessage={voiceFocusedMessage}
+            existingHistory={voiceExistingHistory}
+            language={language}
+            speechRate={speechRate}
+            autoSpeak={autoSpeak}
+            messages={mereMessages}
+            deadlines={deadlines}
+            watchAlerts={watchAlerts}
+            watchEvents={watchEvents}
+            transactions={paymentTransactions}
+            autoPayMandates={autoPayMandates}
+            mobileRecharges={mobileRecharges}
+            paymentOffers={paymentOffers}
+            financeReminders={financeReminders}
+            onClose={() => {
+              setVoiceOpen(false);
+              setVoiceInitialQuestion(undefined);
+            }}
+            onReturnHome={() => {
+              setVoiceOpen(false);
+              setVoiceInitialQuestion(undefined);
+              goHome();
+            }}
+            onOpenMessage={(msgId) => {
+              setVoiceOpen(false);
+              setVoiceInitialQuestion(undefined);
+              pushScreen({ screen: 'message-detail', messageId: msgId });
+            }}
+            onSaveTurn={handleSaveAssistantTurn}
+          />
+        </Suspense>
+      )}
 
       {/* Message Watch Arrival Notification Modal */}
-      <MessageWatchArrivalModal
-        arrival={pendingArrival}
-        language={language}
-        prefs={watchPrefs}
-        onReadMessage={(msgId) => {
-          setPendingArrival(null);
-          pushScreen({ screen: 'message-detail', messageId: msgId });
-        }}
-        onDismiss={() => setPendingArrival(null)}
-      />
+      {pendingArrival && (
+        <Suspense fallback={null}>
+          <MessageWatchArrivalModal
+            arrival={pendingArrival}
+            language={language}
+            prefs={watchPrefs}
+            onReadMessage={(msgId) => {
+              setPendingArrival(null);
+              pushScreen({ screen: 'message-detail', messageId: msgId });
+            }}
+            onDismiss={() => setPendingArrival(null)}
+          />
+        </Suspense>
+      )}
 
       {/* Personalised Audio Digest Compact Player */}
       <AudioDigestPlayerBar
@@ -2498,31 +4928,35 @@ export default function App() {
         onReadFullContent={readFullCurrentDigestItem}
         onListenAllNow={() => {
           unlockAudioPlayback();
-          startPersonalisedAudioDigest('all');
+          void startPersonalisedAudioDigest('all');
         }}
         onOpenSettings={() => setAudioSettingsOpen(true)}
         onNavigateItem={(target) => pushScreen(target)}
       />
 
       {/* My Daily Listening Preferences Modal */}
-      <AudioDigestSettingsModal
-        isOpen={audioSettingsOpen}
-        language={language}
-        preferences={audioDigestPrefs}
-        customTrackers={customTrackers}
-        hiddenFeatureIds={hiddenFeatureIds}
-        playedCount={audioPlayedIds.length}
-        onClose={() => setAudioSettingsOpen(false)}
-        onSavePreferences={(nextPrefs) => {
-          applyAudioDigestPrefs(nextPrefs);
-          showToast('Daily listening preferences saved');
-        }}
-        onResetListeningHistory={() => {
-          setAudioPlayedIds([]);
-          saveAudioDigestPlayedIdsForUser(userScopeRef.current, []);
-          showToast('Listening history cleared for replay');
-        }}
-      />
+      {audioSettingsOpen && (
+        <Suspense fallback={null}>
+          <AudioDigestSettingsModal
+            isOpen={audioSettingsOpen}
+            language={language}
+            preferences={audioDigestPrefs}
+            customTrackers={customTrackers}
+            hiddenFeatureIds={hiddenFeatureIds}
+            playedCount={audioPlayedIds.length}
+            onClose={() => setAudioSettingsOpen(false)}
+            onSavePreferences={(nextPrefs) => {
+              applyAudioDigestPrefs(nextPrefs);
+              showToast('Daily listening preferences saved');
+            }}
+            onResetListeningHistory={() => {
+              setAudioPlayedIds([]);
+              saveAudioDigestPlayedIdsForUser(userScopeRef.current, []);
+              showToast('Listening history cleared for replay');
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

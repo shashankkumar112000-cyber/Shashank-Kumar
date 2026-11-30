@@ -2,13 +2,16 @@ import type {
   AudioDigestBucket,
   AudioDigestItem,
   AudioDigestPreferences,
+  AutoPayMandate,
   ConversationSession,
   CustomTracker,
   DeadlineTask,
+  FinanceReminderRecord,
   HomeFeatureId,
   LanguageCode,
   MessageWatchAlert,
   MessageWatchEvent,
+  MobileRechargeRecord,
   NewsletterItem,
   OfferBoxItem,
   SmartExpenseTrackingState,
@@ -19,6 +22,7 @@ import { getUiCopy } from '../data/demoData';
 import { evaluateCustomTracker } from './customTrackerMatcher';
 import { extractPaymentTransactions, summarizeTransactions } from './moneyParser';
 import { getOfferExpiryStatus } from './offerExtractor';
+import { formatFinanceDate, formatFinanceInr } from './autopayRechargeParser';
 
 const BUCKET_ORDER: Record<AudioDigestBucket, number> = {
   urgent_updates: 1,
@@ -241,6 +245,9 @@ export interface BuildAudioDigestParams {
   offers: OfferBoxItem[];
   smsMode: SmsConnectionMode;
   smartExpenseState: SmartExpenseTrackingState;
+  autoPayMandates?: AutoPayMandate[];
+  mobileRecharges?: MobileRechargeRecord[];
+  financeReminders?: FinanceReminderRecord[];
   overrideListeningMode?: 'new_only' | 'all';
 }
 
@@ -267,6 +274,9 @@ export function buildPersonalisedAudioDigest(
     offers,
     smsMode,
     smartExpenseState,
+    autoPayMandates = [],
+    mobileRecharges = [],
+    financeReminders = [],
     overrideListeningMode,
   } = params;
 
@@ -614,7 +624,11 @@ export function buildPersonalisedAudioDigest(
     const combinedSpent = summary.totalSpent + smartSpent;
     const totalTxCount = smsTransactions.length + smartNotifTransactions.length;
 
-    if (totalTxCount === 0) {
+    const activeAutoPayCount = autoPayMandates.filter((m) => m.mandateStatus === 'active').length;
+    const nextAutoPayReminder = financeReminders.find((r) => r.reminderType === 'autopay');
+    const nextRechargeReminder = financeReminders.find((r) => r.reminderType === 'recharge');
+
+    if (totalTxCount === 0 && activeAutoPayCount === 0 && mobileRecharges.length === 0) {
       emptySectionNotices.push({
         featureId: 'money_summary',
         label: copy.moneySummary,
@@ -624,34 +638,59 @@ export function buildPersonalisedAudioDigest(
       const latestSpent = smsTransactions.find((t) => t.direction === 'spent');
 
       let moneySpeech = '';
-      if (hi) {
-        moneySpeech = `आपके खाते में कुल ${formatInrPlain(combinedReceived)} रुपये प्राप्त हुए हैं, और कुल ${formatInrPlain(combinedSpent)} रुपये खर्च हुए हैं।`;
-        if (latestReceived) {
-          moneySpeech += ` हाल की आमदनी: ${latestReceived.counterparty} से ${formatInrPlain(latestReceived.amount)} रुपये।`;
-        }
-        if (latestSpent) {
-          moneySpeech += ` हाल का खर्च: ${latestSpent.counterparty} को ${formatInrPlain(latestSpent.amount)} रुपये।`;
-        }
-      } else if (en) {
-        moneySpeech = `Total money received is ₹${formatInrPlain(combinedReceived)} across ${summary.receivedCount + smartNotifTransactions.filter((t) => t.direction === 'received').length} credits, and total money spent is ₹${formatInrPlain(combinedSpent)} across ${summary.spentCount + smartNotifTransactions.filter((t) => t.direction === 'spent').length} debits.`;
-        if (latestReceived) {
-          moneySpeech += ` Latest money received: ₹${formatInrPlain(latestReceived.amount)} from ${latestReceived.counterparty}.`;
-        }
-        if (latestSpent) {
-          moneySpeech += ` Latest money spent: ₹${formatInrPlain(latestSpent.amount)} paid to ${latestSpent.counterparty}.`;
-        }
-      } else {
-        moneySpeech = `Aapke khate mein kul ₹${formatInrPlain(combinedReceived)} aaye hain, aur kul ₹${formatInrPlain(combinedSpent)} kharch hue hain.`;
-        if (latestReceived) {
-          moneySpeech += ` Sabse haal mein ₹${formatInrPlain(latestReceived.amount)} ${latestReceived.counterparty} se aaye.`;
-        }
-        if (latestSpent) {
-          moneySpeech += ` Aur ₹${formatInrPlain(latestSpent.amount)} ${latestSpent.counterparty} ko kharch hue.`;
+      if (totalTxCount > 0) {
+        if (hi) {
+          moneySpeech = `आपके खाते में कुल ${formatInrPlain(combinedReceived)} रुपये प्राप्त हुए हैं, और कुल ${formatInrPlain(combinedSpent)} रुपये खर्च हुए हैं।`;
+          if (latestReceived) {
+            moneySpeech += ` हाल की आमदनी: ${latestReceived.counterparty} से ${formatInrPlain(latestReceived.amount)} रुपये।`;
+          }
+          if (latestSpent) {
+            moneySpeech += ` हाल का खर्च: ${latestSpent.counterparty} को ${formatInrPlain(latestSpent.amount)} रुपये।`;
+          }
+        } else if (en) {
+          moneySpeech = `Total money received is ₹${formatInrPlain(combinedReceived)} across ${summary.receivedCount + smartNotifTransactions.filter((t) => t.direction === 'received').length} credits, and total money spent is ₹${formatInrPlain(combinedSpent)} across ${summary.spentCount + smartNotifTransactions.filter((t) => t.direction === 'spent').length} debits.`;
+          if (latestReceived) {
+            moneySpeech += ` Latest money received: ₹${formatInrPlain(latestReceived.amount)} from ${latestReceived.counterparty}.`;
+          }
+          if (latestSpent) {
+            moneySpeech += ` Latest money spent: ₹${formatInrPlain(latestSpent.amount)} paid to ${latestSpent.counterparty}.`;
+          }
+        } else {
+          moneySpeech = `Aapke khate mein kul ₹${formatInrPlain(combinedReceived)} aaye hain, aur kul ₹${formatInrPlain(combinedSpent)} kharch hue hain.`;
+          if (latestReceived) {
+            moneySpeech += ` Sabse haal mein ₹${formatInrPlain(latestReceived.amount)} ${latestReceived.counterparty} se aaye.`;
+          }
+          if (latestSpent) {
+            moneySpeech += ` Aur ₹${formatInrPlain(latestSpent.amount)} ${latestSpent.counterparty} ko kharch hue.`;
+          }
         }
       }
 
+      if (nextAutoPayReminder) {
+        const amt =
+          nextAutoPayReminder.amount !== null
+            ? formatFinanceInr(nextAutoPayReminder.amount)
+            : nextAutoPayReminder.mandateLimit !== null &&
+                nextAutoPayReminder.mandateLimit !== undefined
+              ? `up to ${formatFinanceInr(nextAutoPayReminder.mandateLimit)}`
+              : '';
+        moneySpeech += hi
+          ? ` आगामी ऑटो-पे अलर्ट: ${nextAutoPayReminder.serviceOrOperator} (${amt}) ${formatFinanceDate(nextAutoPayReminder.targetDate)} को।`
+          : en
+            ? ` Upcoming AutoPay reminder: ${nextAutoPayReminder.serviceOrOperator}${amt ? ` (${amt})` : ''} on ${formatFinanceDate(nextAutoPayReminder.targetDate)}.`
+            : ` Aane wala AutoPay reminder: ${nextAutoPayReminder.serviceOrOperator}${amt ? ` (${amt})` : ''} ${formatFinanceDate(nextAutoPayReminder.targetDate)} ko.`;
+      }
+
+      if (nextRechargeReminder) {
+        moneySpeech += hi
+          ? ` मोबाइल रिचार्ज अलर्ट: आपका ${nextRechargeReminder.serviceOrOperator} प्लान ${formatFinanceDate(nextRechargeReminder.targetDate)} को समाप्त होगा।`
+          : en
+            ? ` Mobile recharge reminder: your ${nextRechargeReminder.serviceOrOperator} plan expires on ${formatFinanceDate(nextRechargeReminder.targetDate)}.`
+            : ` Mobile recharge alert: aapka ${nextRechargeReminder.serviceOrOperator} plan ${formatFinanceDate(nextRechargeReminder.targetDate)} ko expire hoga.`;
+      }
+
       rawItems.push({
-        id: `money:summary:${Math.round(combinedReceived)}:${Math.round(combinedSpent)}`,
+        id: `money:summary:${Math.round(combinedReceived)}:${Math.round(combinedSpent)}:${activeAutoPayCount}`,
         dedupKey: 'money:summary',
         featureId: 'money_summary',
         featureTitle: copy.moneySummary,
@@ -659,7 +698,7 @@ export function buildPersonalisedAudioDigest(
         sortWeight: 1,
         title: `Received ₹${formatInrPlain(combinedReceived)} · Spent ₹${formatInrPlain(combinedSpent)}`,
         sourceLabel: copy.moneySummary,
-        summarySpeechText: moneySpeech,
+        summarySpeechText: moneySpeech.trim(),
         hasFullContent: false,
         isUrgentOrUnread: true,
         navigateTarget: { screen: 'money-summary' },

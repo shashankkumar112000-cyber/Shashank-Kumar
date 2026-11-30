@@ -13,7 +13,7 @@ interface SponsoredCardImageProps {
   brandName: string;
 }
 
-const SponsoredCardImage: React.FC<SponsoredCardImageProps> = ({
+const SponsoredCardImage: React.FC<SponsoredCardImageProps> = React.memo(({
   src,
   alt,
   brandName,
@@ -38,15 +38,16 @@ const SponsoredCardImage: React.FC<SponsoredCardImageProps> = ({
         src={src}
         alt={alt}
         loading="lazy"
+        decoding="async"
         referrerPolicy="no-referrer"
         onError={() => setHasError(true)}
         className="w-full h-full object-cover"
       />
     </div>
   );
-};
+});
 
-export const SponsoredBrandShowcase: React.FC = () => {
+export const SponsoredBrandShowcase: React.FC = React.memo(() => {
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const activeCampaigns: SponsoredCampaign[] = useMemo(() => {
@@ -146,6 +147,7 @@ export const SponsoredBrandShowcase: React.FC = () => {
                       <img
                         src={campaign.brandLogoUrl}
                         alt={campaign.brandName}
+                        decoding="async"
                         referrerPolicy="no-referrer"
                         className="w-6 h-6 rounded-md object-contain bg-white border border-slate-200 shrink-0"
                       />
@@ -197,4 +199,4 @@ export const SponsoredBrandShowcase: React.FC = () => {
       </div>
     </section>
   );
-};
+});

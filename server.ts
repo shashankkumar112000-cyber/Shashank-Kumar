@@ -3,8 +3,60 @@ import type { Request, Response } from 'express';
 import dotenv from 'dotenv';
 import path from 'path';
 import fs from 'fs';
+import { createHash, randomBytes } from 'crypto';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
+import {
+  getGmailAccountForUser,
+  hashToken,
+  listGmailAccountsForUser,
+  revokeSessionByHash,
+  updateGmailAccountSyncStats,
+  writeAuthAuditLog,
+  type GmailAccountRow,
+} from './server/authVault.ts';
+import {
+  BackendGmailTokenError,
+  buildGoogleAuthorizationUrl,
+  buildSessionPayload,
+  clearSessionCookie,
+  disconnectGmailAccountForUser,
+  emitMobileDeviceCookie,
+  getAuthConfigStatus,
+  getValidGmailAccessToken,
+  handleDisconnectMobile,
+  handleSendMobileOtp,
+  handleVerifyMobileOtp,
+  processGoogleOAuthCallback,
+  requireAuthenticatedSession,
+  requireCsrfAndOrigin,
+  resolveSessionMiddleware,
+  serializeGmailAccountForClient,
+} from './server/authEngine.ts';
+import {
+  dismissFinanceReminderForScope,
+  getFinanceStateForScope,
+  restoreFinanceReminderForScope,
+  saveAutoPaySettingsForScope,
+  upsertFinanceRecordsForScope,
+} from './server/financeVault.ts';
+import {
+  answerFinanceVoiceQuery,
+  extractAutoPayAndRechargeRecords,
+  getLocalTodayIso,
+} from './src/services/autopayRechargeParser.ts';
+import {
+  answerCashbackOfferVoiceQuery,
+  extractPaymentOffers,
+} from './src/services/cashbackOfferParser.ts';
+import type {
+  AutoPayMandate,
+  AutoPayNotificationSettings,
+  FinanceReminderRecord,
+  FinanceSourceChannel,
+  MobileRechargeRecord,
+  PaymentOfferRecord,
+} from './src/types/vaani.ts';
 
 dotenv.config();
 
@@ -12,23 +64,125 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const app = express();
+app.set('trust proxy', 1);
 app.use(express.json({ limit: '1mb' }));
+app.use(resolveSessionMiddleware);
+app.use('/api/auth', requireCsrfAndOrigin);
+app.use('/api/gmail', requireCsrfAndOrigin);
+app.use('/api/finance', requireCsrfAndOrigin);
 
 const PORT = Number(process.env.PORT) || 3000;
+
+let cachedGeminiKey = '';
+let cachedGeminiClient: GoogleGenAI | null = null;
+let cachedGeminiTtsKey = '';
+let cachedGeminiTtsClient: GoogleGenAI | null = null;
 
 function getGeminiClient(): GoogleGenAI | null {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
     return null;
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+  if (!cachedGeminiClient || cachedGeminiKey !== apiKey) {
+    cachedGeminiKey = apiKey;
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
+    });
+  }
+  return cachedGeminiClient;
+}
+
+function getGeminiTtsClient(apiKey: string): GoogleGenAI {
+  if (!cachedGeminiTtsClient || cachedGeminiTtsKey !== apiKey) {
+    cachedGeminiTtsKey = apiKey;
+    cachedGeminiTtsClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedGeminiTtsClient;
+}
+
+const GMAIL_CACHE_TTL_MS = 5 * 60 * 1000;
+const GMAIL_CACHE_MAX_ENTRIES = 120;
+const gmailMessageCache = new Map<string, { expiresAt: number; data: unknown }>();
+
+function hashBearerToken(authHeader: string): string {
+  return createHash('sha256').update(authHeader).digest('hex').slice(0, 16);
+}
+
+function getCachedGmailPayload<T>(key: string): T | null {
+  const entry = gmailMessageCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    gmailMessageCache.delete(key);
+    return null;
+  }
+  // Refresh LRU order
+  gmailMessageCache.delete(key);
+  gmailMessageCache.set(key, entry);
+  return entry.data as T;
+}
+
+function setCachedGmailPayload(key: string, data: unknown): void {
+  if (!gmailMessageCache.has(key) && gmailMessageCache.size >= GMAIL_CACHE_MAX_ENTRIES) {
+    const oldestKey = gmailMessageCache.keys().next().value;
+    if (oldestKey !== undefined) {
+      gmailMessageCache.delete(oldestKey);
+    }
+  }
+  gmailMessageCache.set(key, {
+    expiresAt: Date.now() + GMAIL_CACHE_TTL_MS,
+    data,
   });
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 15000
+): Promise<globalThis.Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<R>
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const results = new Array<R>(items.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(Math.max(1, concurrency), items.length);
+
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      while (true) {
+        const current = nextIndex;
+        nextIndex += 1;
+        if (current >= items.length) break;
+        results[current] = await worker(items[current], current);
+      }
+    })
+  );
+
+  return results;
 }
 
 interface IncomingMessage {
@@ -124,7 +278,10 @@ function deterministicFallbackAnswer(
   focusedMessage?: IncomingMessage,
   transactions: IncomingTransaction[] = [],
   watchAlerts: IncomingWatchAlert[] = [],
-  watchEvents: IncomingWatchEvent[] = []
+  watchEvents: IncomingWatchEvent[] = [],
+  autoPayMandates: AutoPayMandate[] = [],
+  mobileRecharges: MobileRechargeRecord[] = [],
+  paymentOffers: PaymentOfferRecord[] = []
 ): {
   answer: string;
   needsClarification: boolean;
@@ -174,6 +331,37 @@ function deterministicFallbackAnswer(
       safetyNote: focusedMessage.hasSensitiveOtpOrPin
         ? 'Keep delivery codes and OTPs private.'
         : '',
+    };
+  }
+
+  // Cashback & Payment-App Offers dedicated voice query grounding
+  const offerMatch = answerCashbackOfferVoiceQuery({
+    question,
+    language,
+    offers: paymentOffers,
+  });
+  if (offerMatch.matched) {
+    return {
+      answer: offerMatch.answer,
+      needsClarification: false,
+      referencedMessageIds: offerMatch.referencedMessageIds,
+      safetyNote: offerMatch.safetyNote,
+    };
+  }
+
+  // AutoPay & Mobile Recharge dedicated voice query grounding
+  const financeMatch = answerFinanceVoiceQuery({
+    question,
+    language,
+    autoPayMandates,
+    mobileRecharges,
+  });
+  if (financeMatch.matched) {
+    return {
+      answer: financeMatch.answer,
+      needsClarification: false,
+      referencedMessageIds: financeMatch.referencedMessageIds,
+      safetyNote: financeMatch.safetyNote,
     };
   }
 
@@ -445,6 +633,10 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
       transactions = [],
       watchAlerts = [],
       watchEvents = [],
+      autoPayMandates = [],
+      mobileRecharges = [],
+      paymentOffers = [],
+      financeReminders = [],
       history = [],
       focusedMessageId,
     } = req.body as {
@@ -455,6 +647,10 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
       transactions?: IncomingTransaction[];
       watchAlerts?: IncomingWatchAlert[];
       watchEvents?: IncomingWatchEvent[];
+      autoPayMandates?: AutoPayMandate[];
+      mobileRecharges?: MobileRechargeRecord[];
+      paymentOffers?: PaymentOfferRecord[];
+      financeReminders?: FinanceReminderRecord[];
       history?: HistoryTurn[];
       focusedMessageId?: string;
     };
@@ -478,7 +674,10 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
         focusedMessage,
         transactions,
         watchAlerts,
-        watchEvents
+        watchEvents,
+        autoPayMandates,
+        mobileRecharges,
+        paymentOffers
       );
       res.json(fallback);
       return;
@@ -514,15 +713,16 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
       .map((t) => `${t.role === 'user' ? 'User' : 'VaaniSetu'}: ${t.text}`)
       .join('\n');
 
+    const todayIso = getLocalTodayIso();
     const systemInstruction = `You are VaaniSetu, a warm, patient, trustworthy multilingual Personal Voice Intelligence Assistant for elderly people, rural users, and anyone who struggles with reading English or digital messages.
 
 CRITICAL RULES:
 1. Language Matching: Respond in the language the user spoke/wrote in OR their selected preference ("${language}"). If the user speaks Hinglish (Roman Hindi + English), reply in warm, simple Hinglish. If Hindi script, reply in simple Hindi. Support Marathi, Tamil, Telugu, Bengali, Gujarati, Kannada, Punjabi, Malayalam, and simple English naturally.
-2. Zero Hallucination & Strict Grounding: ONLY cite amounts, dates, senders, balances, deadlines, and Message Watch records present in the provided context. NEVER invent financial amounts, OTPs, PINs, or deadlines.
+2. Zero Hallucination & Strict Grounding: ONLY cite amounts, dates, senders, balances, deadlines, AutoPay mandates, Mobile Recharges, Cashback & Payment-App Offers, and Message Watch records present in the provided context. NEVER invent financial amounts, expiry dates, promotional links, OTPs, PINs, or deadlines. If a field (like offer expiry date, recharge expiry date, or AutoPay debit amount) is null/unavailable, explicitly say it is not mentioned.
 3. Unclear / Ambiguous / Noisy Speech: If the user's question is too vague, noisy, incomplete, or ambiguous (e.g., "wo wala paisa", "check karo", gibberish), set needsClarification=true and politely ask a simple clarifying question instead of guessing.
-4. Privacy & Safety: Never reveal or read aloud OTPs/delivery codes unless explicitly requested with caution; remind users never to share OTPs over phone calls.
+4. Privacy & Safety: Never reveal or read aloud OTPs/delivery codes unless explicitly requested with caution; remind users never to share OTPs over phone calls. Never disclose unmasked phone numbers.
 5. Clarity for Elderly Users: Keep answers concise (2 to 4 short sentences), easy to listen to when read aloud, free of technical jargon, and warm in tone.
-6. Today's date is 24 November 2026.`;
+6. Today's date is ${todayIso}.`;
 
     const sanitizedTransactions = transactions.map((t) => ({
       id: t.id,
@@ -533,6 +733,53 @@ CRITICAL RULES:
       category: t.category,
       dateIso: t.dateIso,
       dateLabel: t.dateLabel,
+    }));
+
+    const sanitizedAutoPay = autoPayMandates.map((m) => ({
+      id: m.id,
+      serviceName: m.serviceName,
+      amount: m.amount,
+      mandateLimit: m.mandateLimit,
+      activationDate: m.activationDate,
+      nextPaymentDate: m.nextPaymentDate,
+      lastPaymentDate: m.lastPaymentDate,
+      paymentFrequency: m.paymentFrequency,
+      paymentStatus: m.paymentStatus,
+      mandateStatus: m.mandateStatus,
+      paymentMethod: m.paymentMethod,
+      sourceMessageId: m.sourceMessageId,
+    }));
+
+    const sanitizedRecharges = mobileRecharges.map((r) => ({
+      id: r.id,
+      operator: r.operator,
+      amount: r.amount,
+      rechargeDate: r.rechargeDate,
+      validityDays: r.validityDays,
+      expiryDate: r.expiryDate,
+      dataAllowance: r.dataAllowance,
+      callingBenefits: r.callingBenefits,
+      mobileNumberMasked: r.mobileNumberMasked,
+      sourceMessageId: r.sourceMessageId,
+    }));
+
+    const sanitizedOffers = paymentOffers.map((o) => ({
+      id: o.id,
+      paymentPlatform: o.paymentPlatform,
+      merchantName: o.merchantName,
+      offerType: o.offerType,
+      offerTypeLabel: o.offerTypeLabel,
+      applicableActivity: o.applicableActivity,
+      cashbackAmount: o.cashbackAmount,
+      discountAmount: o.discountAmount,
+      rewardLabel: o.rewardLabel,
+      minimumTransactionAmount: o.minimumTransactionAmount,
+      maximumCashbackLimit: o.maximumCashbackLimit,
+      offerDescription: o.offerDescription,
+      expiryDate: o.expiryDate,
+      termsAndConditions: o.termsAndConditions,
+      offerStatus: o.offerStatus,
+      sourceMessageId: o.sourceMessageId,
     }));
 
     const promptContent = `Selected language preference: ${language}
@@ -552,6 +799,18 @@ ${JSON.stringify(watchEvents, null, 2)}
 
 Parsed Payment & Transaction History:
 ${JSON.stringify(sanitizedTransactions, null, 2)}
+
+Tracked AutoPay Mandates & Subscriptions:
+${JSON.stringify(sanitizedAutoPay, null, 2)}
+
+Tracked Mobile Recharge History:
+${JSON.stringify(sanitizedRecharges, null, 2)}
+
+Tracked Cashback & Payment-App Offers:
+${JSON.stringify(sanitizedOffers, null, 2)}
+
+Active Upcoming Financial Reminders:
+${JSON.stringify(financeReminders, null, 2)}
 
 User Question: "${question.trim()}"`;
 
@@ -616,6 +875,9 @@ User Question: "${question.trim()}"`;
       transactions = [],
       watchAlerts = [],
       watchEvents = [],
+      autoPayMandates = [],
+      mobileRecharges = [],
+      paymentOffers = [],
       focusedMessageId,
     } = req.body as {
       question?: string;
@@ -625,6 +887,9 @@ User Question: "${question.trim()}"`;
       transactions?: IncomingTransaction[];
       watchAlerts?: IncomingWatchAlert[];
       watchEvents?: IncomingWatchEvent[];
+      autoPayMandates?: AutoPayMandate[];
+      mobileRecharges?: MobileRechargeRecord[];
+      paymentOffers?: PaymentOfferRecord[];
       focusedMessageId?: string;
     };
     const focused = focusedMessageId
@@ -639,7 +904,10 @@ User Question: "${question.trim()}"`;
         focused,
         transactions,
         watchAlerts,
-        watchEvents
+        watchEvents,
+        autoPayMandates,
+        mobileRecharges,
+        paymentOffers
       )
     );
   }
@@ -757,6 +1025,291 @@ Body: ${message.originalText}`,
   }
 });
 
+function resolveFinanceOwnerScope(req: Request, res: Response, ensureCookie: boolean): string {
+  if (req.authContext) {
+    return `user:${req.authContext.user.id}`;
+  }
+  if (req.mobileOwnerScope) {
+    return req.mobileOwnerScope;
+  }
+  if (ensureCookie) {
+    const rawTok = randomBytes(24).toString('base64url');
+    emitMobileDeviceCookie(req, res, rawTok);
+    const scope = `dev:${hashToken(rawTok)}`;
+    req.mobileOwnerScope = scope;
+    return scope;
+  }
+  return 'guest';
+}
+
+app.get('/api/finance/state', (req: Request, res: Response) => {
+  try {
+    const scope = resolveFinanceOwnerScope(req, res, false);
+    const state = getFinanceStateForScope(scope);
+    res.json(state);
+  } catch (err) {
+    console.error('Finance /state error:', err);
+    res.status(500).json({ error: 'Unable to load AutoPay and Recharge records.' });
+  }
+});
+
+app.post('/api/finance/sync', (req: Request, res: Response) => {
+  try {
+    const scope = resolveFinanceOwnerScope(req, res, true);
+    const {
+      autoPayMandates = [],
+      mobileRecharges = [],
+      paymentOffers = [],
+    } = req.body as {
+      autoPayMandates?: AutoPayMandate[];
+      mobileRecharges?: MobileRechargeRecord[];
+      paymentOffers?: PaymentOfferRecord[];
+    };
+    const safeMandates = Array.isArray(autoPayMandates) ? autoPayMandates : [];
+    const safeRecharges = Array.isArray(mobileRecharges) ? mobileRecharges : [];
+    const safeOffers = Array.isArray(paymentOffers) ? paymentOffers : [];
+    upsertFinanceRecordsForScope(scope, safeMandates, safeRecharges, safeOffers);
+    res.json(getFinanceStateForScope(scope));
+  } catch (err) {
+    console.error('Finance /sync error:', err);
+    res.status(500).json({ error: 'Unable to save AutoPay, Recharge, and Offer records.' });
+  }
+});
+
+app.put('/api/finance/autopay-settings', (req: Request, res: Response) => {
+  try {
+    const scope = resolveFinanceOwnerScope(req, res, true);
+    const body = req.body as Partial<AutoPayNotificationSettings>;
+    const daysNum = Number(body.daysBefore);
+    if (!Number.isFinite(daysNum) || daysNum < 1 || daysNum > 60) {
+      res.status(400).json({ error: 'Days before reminder must be between 1 and 60.' });
+      return;
+    }
+    const saved = saveAutoPaySettingsForScope(scope, {
+      preset:
+        body.preset === '2' ||
+        body.preset === '3' ||
+        body.preset === '5' ||
+        body.preset === '7' ||
+        body.preset === 'custom'
+          ? body.preset
+          : 'custom',
+      daysBefore: Math.round(daysNum),
+    });
+    res.json({ settings: saved });
+  } catch (err) {
+    console.error('Finance /autopay-settings error:', err);
+    res.status(500).json({ error: 'Unable to update AutoPay reminder settings.' });
+  }
+});
+
+app.post('/api/finance/reminders/dismiss', (req: Request, res: Response) => {
+  try {
+    const scope = resolveFinanceOwnerScope(req, res, true);
+    const {
+      dismissKey = '',
+      reminderType = 'autopay',
+      relatedRecordId = '',
+      targetDate = '',
+    } = req.body as {
+      dismissKey?: string;
+      reminderType?: 'autopay' | 'recharge';
+      relatedRecordId?: string;
+      targetDate?: string;
+    };
+    if (!dismissKey || typeof dismissKey !== 'string') {
+      res.status(400).json({ error: 'dismissKey is required.' });
+      return;
+    }
+    dismissFinanceReminderForScope({
+      ownerScope: scope,
+      dismissKey,
+      reminderType: reminderType === 'recharge' ? 'recharge' : 'autopay',
+      relatedRecordId: String(relatedRecordId),
+      targetDate: String(targetDate),
+    });
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Finance /reminders/dismiss error:', err);
+    res.status(500).json({ error: 'Unable to dismiss reminder.' });
+  }
+});
+
+app.post('/api/finance/reminders/restore', (req: Request, res: Response) => {
+  try {
+    const scope = resolveFinanceOwnerScope(req, res, true);
+    const { dismissKey = '' } = req.body as { dismissKey?: string };
+    if (!dismissKey || typeof dismissKey !== 'string' || !dismissKey.trim()) {
+      res.status(400).json({ error: 'dismissKey is required.' });
+      return;
+    }
+    restoreFinanceReminderForScope(scope, dismissKey.trim());
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Finance /reminders/restore error:', err);
+    res.status(500).json({ error: 'Unable to restore reminder.' });
+  }
+});
+
+app.post('/api/finance/parse-message', async (req: Request, res: Response) => {
+  try {
+    const {
+      rawText = '',
+      sender = 'Manual Message',
+      dateIso = getLocalTodayIso(),
+      channel = 'Manual',
+    } = req.body as {
+      rawText?: string;
+      sender?: string;
+      dateIso?: string;
+      channel?: FinanceSourceChannel;
+    };
+
+    if (!rawText || typeof rawText !== 'string' || !rawText.trim()) {
+      res.status(400).json({ error: 'Message text is required.' });
+      return;
+    }
+
+    const extracted = extractAutoPayAndRechargeRecords({
+      messages: [],
+      smsMode: 'disconnected',
+      ingestedMessages: [
+        {
+          id: `parse-${Date.now()}`,
+          rawText: rawText.trim(),
+          sender: sender.trim() || 'SMS/Email Alert',
+          dateIso,
+          channel,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    if (extracted.autoPayMandates.length > 0) {
+      res.json({
+        detectedType: 'autopay',
+        mandate: extracted.autoPayMandates[0],
+        recharge: null,
+        offer: null,
+      });
+      return;
+    }
+
+    if (extracted.mobileRecharges.length > 0) {
+      res.json({
+        detectedType: 'recharge',
+        mandate: null,
+        recharge: extracted.mobileRecharges[0],
+        offer: null,
+      });
+      return;
+    }
+
+    const extractedOffers = extractPaymentOffers({
+      messages: [],
+      smsMode: 'disconnected',
+      ingestedMessages: [
+        {
+          id: `parse-offer-${Date.now()}`,
+          rawText: rawText.trim(),
+          sender: sender.trim() || 'Payment App Alert',
+          dateIso,
+          channel,
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    });
+
+    if (extractedOffers.length > 0) {
+      res.json({
+        detectedType: 'offer',
+        mandate: null,
+        recharge: null,
+        offer: extractedOffers[0],
+      });
+      return;
+    }
+
+    // Optional AI-assisted extraction fallback when deterministic rules encounter unusual phrasing
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.json({ detectedType: 'none', mandate: null, recharge: null, offer: null });
+      return;
+    }
+
+    const aiResponse = await ai.models.generateContent({
+      model: 'gemini-4-hydrogen',
+      contents: `Classify whether this SMS/Email is an AutoPay/mandate notification, a Mobile Recharge confirmation, or neither. NEVER invent amounts, dates, or validity days if missing.
+Sender: ${sender}
+Message Date (YYYY-MM-DD): ${dateIso}
+Text: "${rawText.trim()}"`,
+      config: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            detectedType: { type: Type.STRING, description: 'autopay | recharge | none' },
+            serviceOrOperator: { type: Type.STRING },
+            amount: { type: Type.NUMBER, nullable: true },
+            mandateLimit: { type: Type.NUMBER, nullable: true },
+            nextPaymentDate: { type: Type.STRING, nullable: true },
+            paymentFrequency: { type: Type.STRING, nullable: true },
+            paymentStatus: { type: Type.STRING, nullable: true },
+            mandateStatus: { type: Type.STRING, nullable: true },
+            validityDays: { type: Type.INTEGER, nullable: true },
+            dataAllowance: { type: Type.STRING, nullable: true },
+            callingBenefits: { type: Type.STRING, nullable: true },
+          },
+          required: ['detectedType', 'serviceOrOperator'],
+        },
+      },
+    });
+
+    const parsed = JSON.parse((aiResponse.text ?? '{}').trim()) as Record<string, unknown>;
+    if (parsed.detectedType === 'autopay') {
+      const nowIso = new Date().toISOString();
+      const mandate: AutoPayMandate = {
+        id: `ap_ai_${Date.now()}`,
+        serviceName: String(parsed.serviceOrOperator || sender || 'AutoPay Service'),
+        amount: typeof parsed.amount === 'number' ? parsed.amount : null,
+        mandateLimit: typeof parsed.mandateLimit === 'number' ? parsed.mandateLimit : null,
+        activationDate: dateIso,
+        nextPaymentDate: typeof parsed.nextPaymentDate === 'string' ? parsed.nextPaymentDate : null,
+        lastPaymentDate: parsed.paymentStatus === 'completed' ? dateIso : null,
+        paymentFrequency:
+          typeof parsed.paymentFrequency === 'string' ? parsed.paymentFrequency : null,
+        paymentStatus:
+          parsed.paymentStatus === 'upcoming' ||
+          parsed.paymentStatus === 'completed' ||
+          parsed.paymentStatus === 'failed' ||
+          parsed.paymentStatus === 'cancelled'
+            ? parsed.paymentStatus
+            : 'activated',
+        mandateStatus:
+          parsed.mandateStatus === 'cancelled' ||
+          parsed.mandateStatus === 'paused' ||
+          parsed.mandateStatus === 'expired'
+            ? parsed.mandateStatus
+            : 'active',
+        paymentMethod: null,
+        sourceFingerprint: `ai_${Date.now()}`,
+        sourceChannel: channel,
+        rawText: rawText.trim(),
+        isDemo: false,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      res.json({ detectedType: 'autopay', mandate, recharge: null, offer: null });
+      return;
+    }
+
+    res.json({ detectedType: 'none', mandate: null, recharge: null, offer: null });
+  } catch (err) {
+    console.error('Finance /parse-message error:', err);
+    res.json({ detectedType: 'none', mandate: null, recharge: null, offer: null });
+  }
+});
+
 function classifyGmailMessage(subject: string, from: string, snippet: string): string {
   const combined = `${subject} ${from} ${snippet}`.toLowerCase();
   if (/bank|sbi|hdfc|icici|axis|upi|debit|credit|account|transaction|pension/.test(combined)) {
@@ -774,84 +1327,400 @@ function classifyGmailMessage(subject: string, from: string, snippet: string): s
   return 'Other';
 }
 
-app.get('/api/gmail/messages', async (req: Request, res: Response) => {
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Missing Google OAuth Bearer token' });
-      return;
-    }
+class GmailUpstreamError extends Error {
+  status: number;
+  details?: string;
+  constructor(status: number, message: string, details?: string) {
+    super(message);
+    this.name = 'GmailUpstreamError';
+    this.status = status;
+    this.details = details;
+  }
+}
 
-    const listRes = await fetch(
-      'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=8',
-      { headers: { Authorization: authHeader } }
-    );
+async function fetchGmailMessagesForToken(
+  accessToken: string,
+  sourceAccount?: { id: string; email: string }
+) {
+  const authHeader = `Bearer ${accessToken}`;
+  const listRes = await fetchWithTimeout(
+    'https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=12',
+    { headers: { Authorization: authHeader } }
+  );
 
-    if (!listRes.ok) {
-      const errText = await listRes.text();
-      res.status(listRes.status).json({ error: 'Failed to fetch Gmail list', details: errText });
-      return;
-    }
+  if (!listRes.ok) {
+    const errText = await listRes.text().catch(() => '');
+    throw new GmailUpstreamError(listRes.status, 'Failed to fetch Gmail list', errText);
+  }
 
-    const listJson = (await listRes.json()) as { messages?: Array<{ id: string }> };
-    const messageRefs = listJson.messages ?? [];
+  const listJson = (await listRes.json()) as { messages?: Array<{ id: string }> };
+  const messageRefs = listJson.messages ?? [];
+  const tokenHash = hashBearerToken(authHeader);
 
-    const detailed = await Promise.all(
-      messageRefs.slice(0, 8).map(async (ref) => {
-        const msgRes = await fetch(
+  const detailed = await mapWithConcurrency(
+    messageRefs.slice(0, 12),
+    8,
+    async (ref) => {
+      const cacheKey = `${tokenHash}:msg_meta:${ref.id}`;
+      let msgData = getCachedGmailPayload<{
+        id: string;
+        snippet?: string;
+        payload?: { headers?: Array<{ name: string; value: string }> };
+      }>(cacheKey);
+
+      if (!msgData) {
+        const msgRes = await fetchWithTimeout(
           `https://gmail.googleapis.com/gmail/v1/users/me/messages/${ref.id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Date`,
           { headers: { Authorization: authHeader } }
         );
         if (!msgRes.ok) return null;
-        const msgData = (await msgRes.json()) as {
+        msgData = (await msgRes.json()) as {
           id: string;
           snippet?: string;
           payload?: { headers?: Array<{ name: string; value: string }> };
         };
-        const headers = msgData.payload?.headers ?? [];
-        const getHeader = (name: string) =>
-          headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
+        setCachedGmailPayload(cacheKey, msgData);
+      }
+      const headers = msgData.payload?.headers ?? [];
+      const getHeader = (name: string) =>
+        headers.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? '';
 
-        const subject = getHeader('Subject') || '(No Subject)';
-        const from = getHeader('From') || 'Gmail Sender';
-        const dateRaw = getHeader('Date');
-        const dateLabel = dateRaw
-          ? new Date(dateRaw).toLocaleString('en-IN', {
-              day: 'numeric',
-              month: 'short',
-              hour: '2-digit',
-              minute: '2-digit',
-            })
-          : 'Recent Email';
-        const snippet = msgData.snippet ?? '';
-        const category = classifyGmailMessage(subject, from, snippet);
-        const isUrgent = /due|urgent|overdue|alert|debited|appointment|otp/i.test(
-          `${subject} ${snippet}`
-        );
+      const subject = getHeader('Subject') || '(No Subject)';
+      const from = getHeader('From') || 'Gmail Sender';
+      const dateRaw = getHeader('Date');
+      const dateLabel = dateRaw
+        ? new Date(dateRaw).toLocaleString('en-IN', {
+            day: 'numeric',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : 'Recent Email';
+      const snippet = msgData.snippet ?? '';
+      const category = classifyGmailMessage(subject, from, snippet);
+      const isUrgent = /due|urgent|overdue|alert|debited|appointment|otp/i.test(
+        `${subject} ${snippet}`
+      );
 
-        return {
-          id: `gmail-${msgData.id}`,
-          category,
-          sender: from.replace(/<[^>]+>/g, '').trim() || from,
-          channel: 'Gmail',
-          dateLabel,
-          isToday: false,
-          importance: isUrgent ? 'important' : 'normal',
-          isDemo: false,
-          title: subject,
-          originalText: snippet || subject,
-          simpleExplanation: {
-            en: snippet || subject,
-            hi: snippet || subject,
-            hinglish: snippet || subject,
-          },
-          unread: true,
-        };
-      })
-    );
+      return {
+        id: sourceAccount ? `gmail-${sourceAccount.id}-${msgData.id}` : `gmail-${msgData.id}`,
+        category,
+        sender: from.replace(/<[^>]+>/g, '').trim() || from,
+        channel: 'Gmail' as const,
+        dateLabel,
+        isToday: false,
+        importance: isUrgent ? ('important' as const) : ('normal' as const),
+        isDemo: false,
+        title: subject,
+        originalText: snippet || subject,
+        simpleExplanation: {
+          en: snippet || subject,
+          hi: snippet || subject,
+          hinglish: snippet || subject,
+        },
+        unread: true,
+        sourceAccountId: sourceAccount?.id,
+        sourceAccountEmail: sourceAccount?.email,
+      };
+    }
+  );
 
-    res.json({ messages: detailed.filter(Boolean) });
+  return detailed.filter((item): item is NonNullable<typeof item> => Boolean(item));
+}
+
+async function executeWithBackendGmailToken<T>(
+  userId: string,
+  accountId: string,
+  runner: (accessToken: string, account: GmailAccountRow) => Promise<T>
+): Promise<{ data: T; account: GmailAccountRow }> {
+  let { accessToken, account } = await getValidGmailAccessToken(userId, accountId);
+  try {
+    const data = await runner(accessToken, account);
+    return { data, account };
   } catch (err) {
+    if (err instanceof GmailUpstreamError && err.status === 401) {
+      const refreshed = await getValidGmailAccessToken(userId, accountId, {
+        forceRefresh: true,
+      });
+      accessToken = refreshed.accessToken;
+      account = refreshed.account;
+      const data = await runner(accessToken, account);
+      return { data, account };
+    }
+    throw err;
+  }
+}
+
+// ---------- Authentication, Session, Google OAuth 2.0 & Mobile OTP Routes ----------
+
+app.get('/api/auth/config-status', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(getAuthConfigStatus(req));
+});
+
+app.get('/api/auth/session', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(buildSessionPayload(req));
+});
+
+app.post('/api/auth/logout', (req: Request, res: Response) => {
+  if (req.authContext) {
+    revokeSessionByHash(req.authContext.session.id_hash);
+    writeAuthAuditLog({
+      userId: req.authContext.user.id,
+      eventType: 'session_logout',
+      success: true,
+    });
+  }
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+});
+
+app.get('/api/auth/google/url', (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const rawPurpose = typeof req.query.purpose === 'string' ? req.query.purpose : 'connect_gmail';
+  const purpose =
+    rawPurpose === 'login' || rawPurpose === 'reconnect_gmail' ? rawPurpose : 'connect_gmail';
+  const rememberMe = req.query.rememberMe !== 'false';
+  const accountId =
+    typeof req.query.accountId === 'string' && req.query.accountId.trim()
+      ? req.query.accountId.trim()
+      : null;
+  let loginHint =
+    typeof req.query.loginHint === 'string' && req.query.loginHint.trim()
+      ? req.query.loginHint.trim()
+      : null;
+
+  if (accountId && req.authContext && !loginHint) {
+    const existingAcc = getGmailAccountForUser(req.authContext.user.id, accountId);
+    if (existingAcc) {
+      loginHint = existingAcc.email;
+    }
+  }
+
+  const result = buildGoogleAuthorizationUrl({
+    req,
+    purpose,
+    rememberMe,
+    expectedAccountId: accountId,
+    loginHint,
+  });
+
+  if (result.ok === false) {
+    res.status(result.status).json({
+      code: result.code,
+      error: result.error,
+    });
+    return;
+  }
+
+  res.json({ url: result.url });
+});
+
+app.get(['/api/auth/google/callback', '/api/auth/google/callback/'], async (req: Request, res: Response) => {
+  await processGoogleOAuthCallback(req, res);
+});
+
+app.post('/api/auth/mobile/send-otp', async (req: Request, res: Response) => {
+  await handleSendMobileOtp(req, res);
+});
+
+app.post('/api/auth/mobile/verify-otp', async (req: Request, res: Response) => {
+  await handleVerifyMobileOtp(req, res);
+});
+
+app.delete('/api/auth/mobile', (req: Request, res: Response) => {
+  handleDisconnectMobile(req, res);
+});
+
+app.get('/api/gmail/accounts', requireAuthenticatedSession, (req: Request, res: Response) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const accounts = listGmailAccountsForUser(req.authContext!.user.id).map(
+    serializeGmailAccountForClient
+  );
+  res.json({ accounts });
+});
+
+app.delete(
+  '/api/gmail/accounts/:accountId',
+  requireAuthenticatedSession,
+  async (req: Request, res: Response) => {
+    const accountId = String(req.params.accountId || '').trim();
+    if (!accountId) {
+      res.status(400).json({ error: 'Account ID is required.' });
+      return;
+    }
+    const result = await disconnectGmailAccountForUser(req.authContext!.user.id, accountId);
+    if (!result.removed) {
+      res.status(404).json({ error: 'Connected Gmail account not found.' });
+      return;
+    }
+    res.json({ ok: true, removed: true });
+  }
+);
+
+app.post(
+  '/api/gmail/accounts/:accountId/sync',
+  requireAuthenticatedSession,
+  async (req: Request, res: Response) => {
+    const userId = req.authContext!.user.id;
+    const accountId = String(req.params.accountId || '').trim();
+    const tzOffsetRaw = Number(req.body?.tzOffset ?? req.query.tzOffset);
+    const tzOffsetMinutes = Number.isFinite(tzOffsetRaw) ? tzOffsetRaw : -330;
+
+    try {
+      const { data, account } = await executeWithBackendGmailToken(
+        userId,
+        accountId,
+        async (accessToken, accRow) => {
+          const source = { id: accRow.id, email: accRow.email };
+          const [messages, newsletters] = await Promise.all([
+            fetchGmailMessagesForToken(accessToken, source),
+            fetchGmailNewslettersForToken(accessToken, {
+              tzOffsetMinutes,
+              sourceAccount: source,
+            }),
+          ]);
+          return { messages, newsletters };
+        }
+      );
+
+      const updated = updateGmailAccountSyncStats({
+        userId,
+        accountId,
+        emailCount: data.messages.length,
+        newsletterCount: data.newsletters.length,
+      });
+
+      res.json({
+        account: serializeGmailAccountForClient(updated ?? account),
+        messages: data.messages,
+        newsletters: data.newsletters,
+      });
+    } catch (err) {
+      if (err instanceof BackendGmailTokenError) {
+        res.status(err.status).json({ code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof GmailUpstreamError) {
+        res.status(err.status).json({ error: err.message, details: err.details });
+        return;
+      }
+      console.error('Backend Gmail sync error:', err);
+      res.status(500).json({ error: 'Unable to sync Gmail account.' });
+    }
+  }
+);
+
+app.get(
+  '/api/gmail/accounts/:accountId/messages',
+  requireAuthenticatedSession,
+  async (req: Request, res: Response) => {
+    const userId = req.authContext!.user.id;
+    const accountId = String(req.params.accountId || '').trim();
+    try {
+      const { data } = await executeWithBackendGmailToken(
+        userId,
+        accountId,
+        async (accessToken, accRow) =>
+          fetchGmailMessagesForToken(accessToken, { id: accRow.id, email: accRow.email })
+      );
+      updateGmailAccountSyncStats({
+        userId,
+        accountId,
+        emailCount: data.length,
+      });
+      res.json({ messages: data });
+    } catch (err) {
+      if (err instanceof BackendGmailTokenError) {
+        res.status(err.status).json({ code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof GmailUpstreamError) {
+        res.status(err.status).json({ error: err.message, details: err.details });
+        return;
+      }
+      console.error('Backend Gmail messages error:', err);
+      res.status(500).json({ error: 'Unable to fetch Gmail messages.' });
+    }
+  }
+);
+
+app.get(
+  '/api/gmail/accounts/:accountId/newsletters',
+  requireAuthenticatedSession,
+  async (req: Request, res: Response) => {
+    const userId = req.authContext!.user.id;
+    const accountId = String(req.params.accountId || '').trim();
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const tzOffsetMinutesRaw = Number(req.query.tzOffset);
+    const tzOffsetMinutes = Number.isFinite(tzOffsetMinutesRaw) ? tzOffsetMinutesRaw : -330;
+
+    try {
+      const { data } = await executeWithBackendGmailToken(
+        userId,
+        accountId,
+        async (accessToken, accRow) =>
+          fetchGmailNewslettersForToken(accessToken, {
+            rawDate,
+            tzOffsetMinutes,
+            sourceAccount: { id: accRow.id, email: accRow.email },
+          })
+      );
+      if (!rawDate) {
+        updateGmailAccountSyncStats({
+          userId,
+          accountId,
+          newsletterCount: data.length,
+        });
+      }
+      res.json({ newsletters: data });
+    } catch (err) {
+      if (err instanceof BackendGmailTokenError) {
+        res.status(err.status).json({ code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof GmailUpstreamError) {
+        res.status(err.status).json({ error: err.message, details: err.details });
+        return;
+      }
+      console.error('Backend Gmail newsletters error:', err);
+      res.status(500).json({ error: 'Unable to fetch Gmail newsletters.' });
+    }
+  }
+);
+
+app.get('/api/gmail/messages', async (req: Request, res: Response) => {
+  try {
+    const accountId = typeof req.query.accountId === 'string' ? req.query.accountId.trim() : '';
+    if (accountId && req.authContext) {
+      const { data } = await executeWithBackendGmailToken(
+        req.authContext.user.id,
+        accountId,
+        async (accessToken, accRow) =>
+          fetchGmailMessagesForToken(accessToken, { id: accRow.id, email: accRow.email })
+      );
+      res.json({ messages: data });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Google OAuth Bearer token or active session' });
+      return;
+    }
+
+    const messages = await fetchGmailMessagesForToken(authHeader.slice('Bearer '.length).trim());
+    res.json({ messages });
+  } catch (err) {
+    if (err instanceof BackendGmailTokenError) {
+      res.status(err.status).json({ code: err.code, error: err.message });
+      return;
+    }
+    if (err instanceof GmailUpstreamError) {
+      res.status(err.status).json({ error: err.message, details: err.details });
+      return;
+    }
     console.error('Gmail proxy error:', err);
     res.status(500).json({ error: 'Unable to reach Gmail API' });
   }
@@ -1062,50 +1931,66 @@ function formatDatePartsWithOffset(
   return { dateKey, dateLabel, timeLabel, receivedAtIso };
 }
 
-app.get('/api/gmail/newsletters', async (req: Request, res: Response) => {
-  try {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      res.status(401).json({ error: 'Missing Google OAuth Bearer token' });
-      return;
-    }
+async function fetchGmailNewslettersForToken(
+  accessToken: string,
+  options: {
+    rawDate?: string;
+    tzOffsetMinutes?: number;
+    sourceAccount?: { id: string; email: string };
+  }
+) {
+  const authHeader = `Bearer ${accessToken}`;
+  const rawDate = (options.rawDate || '').trim();
+  const tzOffsetMinutes =
+    typeof options.tzOffsetMinutes === 'number' && Number.isFinite(options.tzOffsetMinutes)
+      ? options.tzOffsetMinutes
+      : -330;
 
-    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
-    const tzOffsetMinutesRaw = Number(req.query.tzOffset);
-    const tzOffsetMinutes = Number.isFinite(tzOffsetMinutesRaw) ? tzOffsetMinutesRaw : -330;
+  let gmailQuery = '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+    const [y, m, d] = rawDate.split('-').map(Number);
+    const startUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0) + tzOffsetMinutes * 60_000;
+    const endUtcMs = startUtcMs + 24 * 60 * 60 * 1000;
+    const afterSec = Math.floor(startUtcMs / 1000);
+    const beforeSec = Math.ceil(endUtcMs / 1000);
+    gmailQuery = `after:${afterSec} before:${beforeSec}`;
+  }
 
-    let gmailQuery = '';
-    if (/^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
-      const [y, m, d] = rawDate.split('-').map(Number);
-      const startUtcMs = Date.UTC(y, m - 1, d, 0, 0, 0) + tzOffsetMinutes * 60_000;
-      const endUtcMs = startUtcMs + 24 * 60 * 60 * 1000;
-      const afterSec = Math.floor(startUtcMs / 1000);
-      const beforeSec = Math.ceil(endUtcMs / 1000);
-      gmailQuery = `after:${afterSec} before:${beforeSec}`;
-    }
+  const listUrl = new URL('https://gmail.googleapis.com/gmail/v1/users/me/messages');
+  listUrl.searchParams.set('maxResults', '40');
+  if (gmailQuery) {
+    listUrl.searchParams.set('q', gmailQuery);
+  }
 
-    const listUrl = new URL('https://gmail.googleapis.com/gmail/v1/users/me/messages');
-    listUrl.searchParams.set('maxResults', '40');
-    if (gmailQuery) {
-      listUrl.searchParams.set('q', gmailQuery);
-    }
+  const listRes = await fetchWithTimeout(listUrl.toString(), {
+    headers: { Authorization: authHeader },
+  });
 
-    const listRes = await fetch(listUrl.toString(), {
-      headers: { Authorization: authHeader },
-    });
+  if (!listRes.ok) {
+    const errText = await listRes.text().catch(() => '');
+    throw new GmailUpstreamError(listRes.status, 'Failed to fetch Gmail list', errText);
+  }
 
-    if (!listRes.ok) {
-      const errText = await listRes.text();
-      res.status(listRes.status).json({ error: 'Failed to fetch Gmail list', details: errText });
-      return;
-    }
+  const listJson = (await listRes.json()) as { messages?: Array<{ id: string }> };
+  const messageRefs = listJson.messages ?? [];
+  const tokenHash = hashBearerToken(authHeader);
 
-    const listJson = (await listRes.json()) as { messages?: Array<{ id: string }> };
-    const messageRefs = listJson.messages ?? [];
+  // Step 1: Lightweight metadata scan (bounded concurrency + cache) to filter newsletters & date before fetching full MIME payloads
+  const metadataResults = await mapWithConcurrency(
+    messageRefs.slice(0, 40),
+    8,
+    async (ref) => {
+      const cacheKey = `${tokenHash}:nl_meta:${ref.id}`;
+      type MetaPayload = {
+        id: string;
+        labelIds?: string[];
+        snippet?: string;
+        internalDate?: string;
+        payload?: { headers?: GmailHeader[] };
+      };
+      let metaData = getCachedGmailPayload<MetaPayload>(cacheKey);
 
-    // Step 1: Lightweight metadata scan to separate newsletters from personal messages
-    const metadataResults = await Promise.all(
-      messageRefs.slice(0, 40).map(async (ref) => {
+      if (!metaData) {
         const metaUrl = new URL(
           `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}`
         );
@@ -1127,103 +2012,129 @@ app.get('/api/gmail/newsletters', async (req: Request, res: Response) => {
           metaUrl.searchParams.append('metadataHeaders', h);
         }
 
-        const metaRes = await fetch(metaUrl.toString(), {
+        const metaRes = await fetchWithTimeout(metaUrl.toString(), {
           headers: { Authorization: authHeader },
         });
         if (!metaRes.ok) return null;
+        metaData = (await metaRes.json()) as MetaPayload;
+        setCachedGmailPayload(cacheKey, metaData);
+      }
 
-        const metaData = (await metaRes.json()) as {
-          id: string;
-          labelIds?: string[];
-          snippet?: string;
-          internalDate?: string;
-          payload?: { headers?: GmailHeader[] };
-        };
-        const headers = metaData.payload?.headers ?? [];
-        const subject = getHeaderVal(headers, 'Subject') || '(No Subject)';
-        const from = getHeaderVal(headers, 'From') || '';
-        const snippet = metaData.snippet ?? '';
+      const headers = metaData.payload?.headers ?? [];
+      const subject = getHeaderVal(headers, 'Subject') || '(No Subject)';
+      const from = getHeaderVal(headers, 'From') || '';
+      const snippet = metaData.snippet ?? '';
 
-        if (
-          !isLikelyNewsletter({
-            headers,
-            labelIds: metaData.labelIds ?? [],
-            subject,
-            from,
-            snippet,
-          })
-        ) {
-          return null;
+      if (
+        !isLikelyNewsletter({
+          headers,
+          labelIds: metaData.labelIds ?? [],
+          subject,
+          from,
+          snippet,
+        })
+      ) {
+        return null;
+      }
+
+      // Pre-filter requested date using metadata timestamp before paying for format=full
+      if (rawDate) {
+        const dateHeader = getHeaderVal(headers, 'Date');
+        const parsedHeaderMs = dateHeader ? Date.parse(dateHeader) : NaN;
+        const internalMs = metaData.internalDate ? Number(metaData.internalDate) : NaN;
+        const metaTimestampMs = Number.isFinite(internalMs)
+          ? internalMs
+          : Number.isFinite(parsedHeaderMs)
+            ? parsedHeaderMs
+            : NaN;
+        if (Number.isFinite(metaTimestampMs)) {
+          const { dateKey: metaDateKey } = formatDatePartsWithOffset(
+            metaTimestampMs,
+            tzOffsetMinutes
+          );
+          if (metaDateKey !== rawDate) {
+            return null;
+          }
         }
+      }
 
-        return metaData.id;
-      })
-    );
+      return metaData.id;
+    }
+  );
 
-    const newsletterIds = metadataResults.filter((id): id is string => Boolean(id)).slice(0, 25);
+  const newsletterIds = metadataResults.filter((id): id is string => Boolean(id)).slice(0, 25);
 
-    // Step 2: Fetch full content (HTML, text, inline images) for identified newsletters
-    const newsletters = await Promise.all(
-      newsletterIds.map(async (msgId) => {
-        const fullRes = await fetch(
+  // Step 2: Fetch full content (bounded concurrency + cache + parallel inline cid attachments)
+  const newsletters = await mapWithConcurrency(
+    newsletterIds,
+    6,
+    async (msgId) => {
+      const cacheKey = `${tokenHash}:nl_full:${msgId}`;
+      type FullPayload = {
+        id: string;
+        snippet?: string;
+        internalDate?: string;
+        payload?: GmailPart;
+      };
+      let fullData = getCachedGmailPayload<FullPayload>(cacheKey);
+
+      if (!fullData) {
+        const fullRes = await fetchWithTimeout(
           `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(msgId)}?format=full`,
           { headers: { Authorization: authHeader } }
         );
         if (!fullRes.ok) return null;
+        fullData = (await fullRes.json()) as FullPayload;
+        setCachedGmailPayload(cacheKey, fullData);
+      }
 
-        const fullData = (await fullRes.json()) as {
-          id: string;
-          snippet?: string;
-          internalDate?: string;
-          payload?: GmailPart;
-        };
+      const headers = fullData.payload?.headers ?? [];
+      const subject = getHeaderVal(headers, 'Subject') || '(Untitled Newsletter)';
+      const fromRaw = getHeaderVal(headers, 'From') || 'Newsletter';
+      const { senderName, senderEmail } = parseSenderInfo(fromRaw);
 
-        const headers = fullData.payload?.headers ?? [];
-        const subject = getHeaderVal(headers, 'Subject') || '(Untitled Newsletter)';
-        const fromRaw = getHeaderVal(headers, 'From') || 'Newsletter';
-        const { senderName, senderEmail } = parseSenderInfo(fromRaw);
+      const dateHeader = getHeaderVal(headers, 'Date');
+      const parsedHeaderMs = dateHeader ? Date.parse(dateHeader) : NaN;
+      const internalMs = fullData.internalDate ? Number(fullData.internalDate) : NaN;
+      const timestampMs = Number.isFinite(internalMs)
+        ? internalMs
+        : Number.isFinite(parsedHeaderMs)
+          ? parsedHeaderMs
+          : Date.now();
 
-        const dateHeader = getHeaderVal(headers, 'Date');
-        const parsedHeaderMs = dateHeader ? Date.parse(dateHeader) : NaN;
-        const internalMs = fullData.internalDate ? Number(fullData.internalDate) : NaN;
-        const timestampMs = Number.isFinite(internalMs)
-          ? internalMs
-          : Number.isFinite(parsedHeaderMs)
-            ? parsedHeaderMs
-            : Date.now();
+      const { dateKey, dateLabel, timeLabel, receivedAtIso } = formatDatePartsWithOffset(
+        timestampMs,
+        tzOffsetMinutes
+      );
 
-        const { dateKey, dateLabel, timeLabel, receivedAtIso } = formatDatePartsWithOffset(
-          timestampMs,
-          tzOffsetMinutes
-        );
+      // Verify exact local date match
+      if (rawDate && dateKey !== rawDate) {
+        return null;
+      }
 
-        // If a specific date was requested, verify exact local date match
-        if (rawDate && dateKey !== rawDate) {
-          return null;
-        }
+      const collected = {
+        htmlParts: [] as string[],
+        textParts: [] as string[],
+        inlineParts: [] as Array<{
+          cid: string;
+          mimeType: string;
+          data?: string;
+          attachmentId?: string;
+        }>,
+      };
+      collectMimeParts(fullData.payload, collected);
 
-        const collected = {
-          htmlParts: [] as string[],
-          textParts: [] as string[],
-          inlineParts: [] as Array<{
-            cid: string;
-            mimeType: string;
-            data?: string;
-            attachmentId?: string;
-          }>,
-        };
-        collectMimeParts(fullData.payload, collected);
+      let htmlBody = collected.htmlParts.join('\n').trim();
+      const textBody = collected.textParts.join('\n').trim();
 
-        let htmlBody = collected.htmlParts.join('\n').trim();
-        const textBody = collected.textParts.join('\n').trim();
-
-        // Resolve up to 6 inline cid: images so embedded newsletter visuals render reliably
-        if (htmlBody && collected.inlineParts.length > 0) {
-          for (const inline of collected.inlineParts.slice(0, 6)) {
+      // Resolve up to 6 inline cid: images concurrently
+      if (htmlBody && collected.inlineParts.length > 0) {
+        const resolvedInlines = await Promise.all(
+          collected.inlineParts.slice(0, 6).map(async (inline) => {
             let base64Std = inline.data ? decodeBase64UrlToStdBase64(inline.data) : '';
             if (!base64Std && inline.attachmentId) {
               try {
-                const attRes = await fetch(
+                const attRes = await fetchWithTimeout(
                   `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(msgId)}/attachments/${encodeURIComponent(inline.attachmentId)}`,
                   { headers: { Authorization: authHeader } }
                 );
@@ -1238,36 +2149,93 @@ app.get('/api/gmail/newsletters', async (req: Request, res: Response) => {
               }
             }
             if (base64Std && /^image\/(png|jpeg|jpg|gif|webp)$/i.test(inline.mimeType)) {
-              const dataUri = `data:${inline.mimeType};base64,${base64Std}`;
-              const escapedCid = inline.cid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-              htmlBody = htmlBody.replace(new RegExp(`cid:${escapedCid}`, 'gi'), dataUri);
+              return {
+                cid: inline.cid,
+                dataUri: `data:${inline.mimeType};base64,${base64Std}`,
+              };
             }
-          }
+            return null;
+          })
+        );
+
+        for (const item of resolvedInlines) {
+          if (!item) continue;
+          const escapedCid = item.cid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          htmlBody = htmlBody.replace(new RegExp(`cid:${escapedCid}`, 'gi'), item.dataUri);
         }
+      }
 
-        const thumbnailUrl = extractThumbnailUrl(htmlBody);
-        const cleanSnippet = (fullData.snippet ?? textBody.slice(0, 200)).replace(/\s+/g, ' ').trim();
+      const thumbnailUrl = extractThumbnailUrl(htmlBody);
+      const cleanSnippet = (fullData.snippet ?? textBody.slice(0, 200)).replace(/\s+/g, ' ').trim();
 
-        return {
-          id: `nl-${fullData.id}`,
-          subject,
-          senderName,
-          senderEmail,
-          receivedAtIso,
-          dateKey,
-          dateLabel,
-          timeLabel,
-          snippet: cleanSnippet,
-          thumbnailUrl,
-          htmlBody: htmlBody || undefined,
-          textBody: textBody || undefined,
-          sourceType: 'gmail' as const,
-        };
-      })
+      return {
+        id: options.sourceAccount
+          ? `nl-${options.sourceAccount.id}-${fullData.id}`
+          : `nl-${fullData.id}`,
+        subject,
+        senderName,
+        senderEmail,
+        receivedAtIso,
+        dateKey,
+        dateLabel,
+        timeLabel,
+        snippet: cleanSnippet,
+        thumbnailUrl,
+        htmlBody: htmlBody || undefined,
+        textBody: textBody || undefined,
+        sourceType: 'gmail' as const,
+        sourceAccountId: options.sourceAccount?.id,
+        sourceAccountEmail: options.sourceAccount?.email,
+      };
+    }
+  );
+
+  return newsletters.filter((item): item is NonNullable<typeof item> => Boolean(item));
+}
+
+app.get('/api/gmail/newsletters', async (req: Request, res: Response) => {
+  try {
+    const rawDate = typeof req.query.date === 'string' ? req.query.date.trim() : '';
+    const tzOffsetMinutesRaw = Number(req.query.tzOffset);
+    const tzOffsetMinutes = Number.isFinite(tzOffsetMinutesRaw) ? tzOffsetMinutesRaw : -330;
+    const accountId = typeof req.query.accountId === 'string' ? req.query.accountId.trim() : '';
+
+    if (accountId && req.authContext) {
+      const { data } = await executeWithBackendGmailToken(
+        req.authContext.user.id,
+        accountId,
+        async (accessToken, accRow) =>
+          fetchGmailNewslettersForToken(accessToken, {
+            rawDate,
+            tzOffsetMinutes,
+            sourceAccount: { id: accRow.id, email: accRow.email },
+          })
+      );
+      res.json({ newsletters: data });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Google OAuth Bearer token or active session' });
+      return;
+    }
+
+    const newsletters = await fetchGmailNewslettersForToken(
+      authHeader.slice('Bearer '.length).trim(),
+      { rawDate, tzOffsetMinutes }
     );
 
-    res.json({ newsletters: newsletters.filter(Boolean) });
+    res.json({ newsletters });
   } catch (err) {
+    if (err instanceof BackendGmailTokenError) {
+      res.status(err.status).json({ code: err.code, error: err.message });
+      return;
+    }
+    if (err instanceof GmailUpstreamError) {
+      res.status(err.status).json({ error: err.message, details: err.details });
+      return;
+    }
     console.error('Gmail newsletters error:', err);
     res.status(500).json({ error: 'Unable to fetch newsletters from Gmail API' });
   }
@@ -1369,6 +2337,164 @@ ${JSON.stringify(cleanedSections)}`,
   }
 });
 
+app.post('/api/newsletter/summarize', async (req: Request, res: Response) => {
+  try {
+    const {
+      newsletterId = '',
+      subject = '',
+      senderName = '',
+      dateLabel = '',
+      sections = [],
+      targetLanguage = 'hinglish',
+      targetLanguageName = 'Hinglish',
+    } = req.body as {
+      newsletterId?: string;
+      subject?: string;
+      senderName?: string;
+      dateLabel?: string;
+      sections?: string[];
+      targetLanguage?: string;
+      targetLanguageName?: string;
+    };
+
+    const cleanedSections = Array.isArray(sections)
+      ? sections
+          .slice(0, 100)
+          .map((s) => (typeof s === 'string' ? s.replace(/\s+/g, ' ').trim() : ''))
+          .filter(Boolean)
+      : [];
+
+    if (cleanedSections.length === 0 && !subject.trim()) {
+      res.status(400).json({ error: 'No readable newsletter content found to summarize.' });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'AI summary service is unavailable on the server. Please try again later.',
+      });
+      return;
+    }
+
+    const combinedText = cleanedSections.join('\n\n').slice(0, 18000);
+    const wordCount = combinedText.split(/\s+/).filter(Boolean).length;
+    const lengthGuidance =
+      wordCount < 250
+        ? 'Short newsletter (~30 to 45 seconds spoken, roughly 60 to 110 words). Keep it crisp in 1 to 2 concise parts without forcing multiple headings.'
+        : wordCount <= 700
+          ? 'Medium newsletter (~1 to 2 minutes spoken, roughly 140 to 260 words). Organize into 2 to 4 clear, focused parts with short headings where helpful.'
+          : 'Detailed newsletter (~2 to 3 minutes spoken, roughly 250 to 400 words). Organize into 3 to 5 clear parts with helpful headings covering core developments, key numbers/dates, and main takeaway.';
+
+    const languageGuidance =
+      targetLanguage === 'hinglish'
+        ? 'Natural everyday spoken Hinglish (easy Roman-script Hindi mixed with common English words as spoken across India, e.g., "Yeh newsletter batata hai ki..."). Write BOTH headings and content in natural Hinglish. Avoid complex pure Sanskritized Hindi.'
+        : targetLanguage === 'hi'
+          ? 'Natural, clear, warm spoken Hindi in Devanagari script. Write BOTH headings and content in simple Hindi.'
+          : targetLanguage === 'en'
+            ? 'Clear, natural, concise everyday English easy to read and listen to aloud.'
+            : `Natural, clear, warm ${targetLanguageName} in its native script for both headings and content.`;
+
+    const systemInstruction = `You are VaaniSetu's newsletter summarization specialist. Your job is to create genuinely insightful, voice-friendly summaries so users understand all important information without reading or listening to the entire newsletter.
+
+STRICT RULES:
+1. Language: ${languageGuidance}
+2. Central Topic & Key Value: Identify the central topic, extract the most important developments, preserve relevant statistics, percentages, currency amounts, dates, deadlines, and names of people/organizations, and state the main takeaway clearly.
+3. Strip Fluff: Remove generic greetings, introductions, repetitions, promotional/marketing fluff, sponsor CTAs, and footer boilerplate.
+4. Zero Hallucination: ONLY include facts, figures, dates, and claims actually present in the provided newsletter. Never add external facts or speculate.
+5. Adaptive Structure: Where appropriate (especially for medium/detailed newsletters), organize logically around what the newsletter is about, important developments, what the reader should know, important numbers/dates/findings, and main takeaway — using natural headings in ${targetLanguageName}. Do NOT force all five headings into every summary; keep short newsletters concise with empty headings ("") when a heading isn't needed.
+6. Length & Pacing: ${lengthGuidance} Prioritize important information over arbitrary limits.
+7. Clean Plain Text: Do not use markdown symbols (*, #, _), raw URLs, or bullet characters inside the text so it reads cleanly and speaks naturally via text-to-speech.`;
+
+    const promptContent = `Newsletter ID: ${newsletterId || 'unknown'}
+Sender: ${senderName || 'Newsletter'}
+Date: ${dateLabel || 'Recent'}
+Subject: ${subject || '(Untitled Newsletter)'}
+
+Full Newsletter Content:
+${combinedText}`;
+
+    const generateSummaryCall = () =>
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: promptContent,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              headline: {
+                type: Type.STRING,
+                description: `One concise sentence summarizing the central topic in ${targetLanguageName}.`,
+              },
+              sections: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    heading: {
+                      type: Type.STRING,
+                      description: `Optional short heading in ${targetLanguageName}, or empty string if unnecessary.`,
+                    },
+                    content: {
+                      type: Type.STRING,
+                      description: `Concise, informative, voice-friendly summary point in ${targetLanguageName}.`,
+                    },
+                  },
+                  required: ['heading', 'content'],
+                },
+                description: 'Ordered summary sections covering the key information and takeaway.',
+              },
+            },
+            required: ['headline', 'sections'],
+          },
+        },
+      });
+
+    let response;
+    try {
+      response = await generateSummaryCall();
+    } catch (firstErr) {
+      const firstDetails = extractGeminiErrorDetails(firstErr);
+      if (firstDetails.status === 503) {
+        await new Promise((resolve) => setTimeout(resolve, 800));
+        response = await generateSummaryCall();
+      } else {
+        throw firstErr;
+      }
+    }
+
+    const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+      headline?: string;
+      sections?: Array<{ heading?: string; content?: string }>;
+    };
+
+    const cleanHeadline = typeof parsed.headline === 'string' ? parsed.headline.trim() : '';
+    const cleanSections = Array.isArray(parsed.sections)
+      ? parsed.sections
+          .map((sec) => ({
+            heading: typeof sec?.heading === 'string' && sec.heading.trim() ? sec.heading.trim() : undefined,
+            content: typeof sec?.content === 'string' ? sec.content.trim() : '',
+          }))
+          .filter((sec) => sec.content.length > 0)
+      : [];
+
+    if (!cleanHeadline && cleanSections.length === 0) {
+      throw new Error('Empty summary returned from AI model.');
+    }
+
+    res.json({
+      headline: cleanHeadline || subject.trim(),
+      sections: cleanSections,
+    });
+  } catch (err) {
+    console.error('Newsletter summarize error:', err);
+    const details = extractGeminiErrorDetails(err);
+    res.status(details.status).json({ error: details.message });
+  }
+});
+
 function parseRetryDelaySeconds(rawMessage: string): number | undefined {
   const retryInMatch = rawMessage.match(/retry in\s+(?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i);
   if (retryInMatch) {
@@ -1393,11 +2519,27 @@ function extractGeminiErrorDetails(err: unknown): {
   retryAfterSeconds?: number;
 } {
   const errObj = err as { status?: number; code?: number; message?: string } | undefined;
-  const rawMessage =
+  let rawMessage =
     typeof errObj?.message === 'string' && errObj.message.trim()
       ? errObj.message.trim()
       : 'Gemini API request failed.';
-  const statusCandidate = Number(errObj?.status ?? errObj?.code);
+  let parsedCode: number | undefined;
+  if (rawMessage.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawMessage) as {
+        error?: { code?: number; message?: string; status?: string };
+      };
+      if (typeof parsed?.error?.code === 'number') {
+        parsedCode = parsed.error.code;
+      }
+      if (typeof parsed?.error?.message === 'string' && parsed.error.message.trim()) {
+        rawMessage = parsed.error.message.trim();
+      }
+    } catch {
+      // keep rawMessage as-is if not JSON
+    }
+  }
+  const statusCandidate = Number(errObj?.status ?? errObj?.code ?? parsedCode);
   const isQuotaMessage =
     /RESOURCE_EXHAUSTED|quota exceeded|rate limit/i.test(rawMessage) || statusCandidate === 429;
   const status = isQuotaMessage
@@ -1410,7 +2552,9 @@ function extractGeminiErrorDetails(err: unknown): {
     status,
     message: isQuotaMessage
       ? 'Free-tier Gemini AI voice quota exceeded. Please try again later or set a billing-enabled API key in Settings > Secrets.'
-      : rawMessage.slice(0, 300),
+      : status === 503
+        ? 'AI service is experiencing high demand right now. Please tap Retry in a moment.'
+        : rawMessage.slice(0, 300),
     isQuotaExceeded: isQuotaMessage,
     retryAfterSeconds,
   };
@@ -1445,15 +2589,7 @@ async function synthesizeGeminiSpeech(params: {
     throw err;
   }
 
-  const ai = new GoogleGenAI({
-    apiKey,
-    apiVersion: 'v1beta',
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
-  });
+  const ai = getGeminiTtsClient(apiKey);
 
   const style =
     params.styleContext ??
@@ -1593,10 +2729,23 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(
+      '/assets',
+      express.static(path.join(distDir, 'assets'), {
+        maxAge: '1y',
+        immutable: true,
+      })
+    );
+    app.use(
+      express.static(distDir, {
+        index: false,
+        maxAge: '1h',
+      })
+    );
     app.get('*', (_req: Request, res: Response) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {
+        res.setHeader('Cache-Control', 'no-cache');
         res.sendFile(indexFile);
       } else {
         res.status(404).send('Build output not found');

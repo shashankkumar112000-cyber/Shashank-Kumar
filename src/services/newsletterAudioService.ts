@@ -215,6 +215,25 @@ export function extractNewsletterSections(newsletter: NewsletterItem): Newslette
   return sections;
 }
 
+const DEFAULT_WORDS_PER_MINUTE = 200;
+
+export function estimateNewsletterReadingMinutes(newsletter: NewsletterItem): number {
+  const sections = extractNewsletterSections(newsletter);
+  const extractedText = sections.map((s) => s.text).join(' ').trim();
+  const plainFallback = `${newsletter.subject ?? ''} ${newsletter.textBody ?? ''} ${newsletter.snippet ?? ''}`.trim();
+
+  const extractedWords = extractedText ? extractedText.split(/\s+/).filter(Boolean).length : 0;
+  const fallbackWords = plainFallback ? plainFallback.split(/\s+/).filter(Boolean).length : 0;
+  const totalWords = Math.max(extractedWords, fallbackWords);
+
+  return Math.max(1, Math.ceil(totalWords / DEFAULT_WORDS_PER_MINUTE));
+}
+
+export function formatNewsletterReadingTime(minutes: number): string {
+  const safeMinutes = Math.max(1, Math.round(minutes));
+  return `${safeMinutes} min read`;
+}
+
 export function getLanguageDisplayLabel(code: LanguageCode): string {
   const found = SUPPORTED_LANGUAGES.find((l) => l.code === code);
   if (!found) return code;
@@ -453,6 +472,13 @@ export function speakSectionViaBrowserFallback(params: {
       voices.find((v) => v.lang.toLowerCase() === ttsLang.toLowerCase()) ||
       voices.find((v) => v.lang.toLowerCase().startsWith(`${baseLang}-`) && v.localService) ||
       voices.find((v) => v.lang.toLowerCase().startsWith(baseLang)) ||
+      (params.language === 'hinglish'
+        ? voices.find((v) => v.lang.toLowerCase() === 'en-in' && v.localService) ||
+          voices.find((v) => v.lang.toLowerCase() === 'en-in') ||
+          voices.find((v) => v.lang.toLowerCase().startsWith('en') && v.localService) ||
+          voices.find((v) => v.lang.toLowerCase().startsWith('en'))
+        : undefined) ||
+      voices.find((v) => v.lang.toLowerCase().endsWith('-in') && v.localService) ||
       voices.find((v) => v.localService) ||
       voices[0];
     if (matchedVoice) {

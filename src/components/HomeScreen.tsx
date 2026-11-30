@@ -1,7 +1,8 @@
-import React from 'react';
+import React, { useMemo } from 'react';
 import {
   AlertCircle,
   Bell,
+  Bookmark,
   CalendarClock,
   ChevronRight,
   Clock,
@@ -14,6 +15,7 @@ import {
   Mic,
   Newspaper,
   Plus,
+  ShieldAlert,
   Sparkles,
   Tag,
   BookmarkCheck,
@@ -21,12 +23,15 @@ import {
 import type {
   CustomTracker,
   DeadlineTask,
+  FinanceReminderRecord,
   GmailConnectionMode,
   LanguageCode,
+  PaymentTransaction,
   SmsConnectionMode,
   VaaniMessage,
 } from '../types/vaani';
 import { EXAMPLE_PROMPTS, SUPPORTED_LANGUAGES, getUiCopy } from '../data/demoData';
+import { VATIKA_SITAMARHI_BUSINESS } from '../data/sponsoredLocalData';
 import {
   extractPaymentTransactions,
   filterTransactionsByPeriod,
@@ -34,11 +39,16 @@ import {
 } from '../services/moneyParser';
 import { evaluateCustomTracker } from '../services/customTrackerMatcher';
 import { SponsoredBrandShowcase } from './SponsoredBrandShowcase';
+import { SponsoredLocalAdCard } from './SponsoredLocalAdCard';
 import { PinnedHomeMessageCard } from './PinnedHomeMessageCard';
+import { FinanceHomeReminderCards } from './FinanceHomeReminderCards';
 
 interface HomeScreenProps {
   language: LanguageCode;
   messages: VaaniMessage[];
+  transactions?: PaymentTransaction[];
+  savedCount: number;
+  spamCount: number;
   deadlines: DeadlineTask[];
   customTrackers: CustomTracker[];
   hiddenFeatureIds: string[];
@@ -48,16 +58,22 @@ interface HomeScreenProps {
   connectedGmailEmails: string[];
   smsMode: SmsConnectionMode;
   pinnedMessage?: VaaniMessage;
+  financeReminders: FinanceReminderRecord[];
   onStartVoice: () => void;
   onStartTyping: () => void;
   onRunExampleQuestion: (question: string) => void;
   onOpenCustomTracker: (trackerId?: string) => void;
   onOpenMessage: (messageId: string) => void;
   onDismissPinnedMessage: () => void;
+  onOpenFinanceTab: (tab: 'autopay' | 'recharge') => void;
+  onDismissFinanceReminder: (reminder: FinanceReminderRecord) => void;
   onHideFeature: (featureId: string) => void;
+  onOpenSponsoredStore: (brandId: string) => void;
   onNavigate: (
     screen:
       | 'messages'
+      | 'saved-messages'
+      | 'spam-messages'
       | 'updates'
       | 'deadlines'
       | 'languages'
@@ -71,9 +87,12 @@ interface HomeScreenProps {
   ) => void;
 }
 
-export const HomeScreen: React.FC<HomeScreenProps> = ({
+export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   language,
   messages,
+  transactions,
+  savedCount,
+  spamCount,
   deadlines,
   customTrackers,
   hiddenFeatureIds,
@@ -83,35 +102,72 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   connectedGmailEmails,
   smsMode,
   pinnedMessage,
+  financeReminders,
   onStartVoice,
   onStartTyping,
   onRunExampleQuestion,
   onOpenCustomTracker,
   onOpenMessage,
   onDismissPinnedMessage,
+  onOpenFinanceTab,
+  onDismissFinanceReminder,
   onHideFeature,
+  onOpenSponsoredStore,
   onNavigate,
 }) => {
-  const copy = getUiCopy(language);
-  const langMeta = SUPPORTED_LANGUAGES.find((l) => l.code === language);
+  const copy = useMemo(() => getUiCopy(language), [language]);
+  const langMeta = useMemo(
+    () => SUPPORTED_LANGUAGES.find((l) => l.code === language),
+    [language]
+  );
   const examples = EXAMPLE_PROMPTS[language] ?? EXAMPLE_PROMPTS.hinglish;
 
-  const urgentCount = messages.filter(
-    (m) => m.importance === 'urgent' || m.importance === 'important'
-  ).length;
-  const completedCount = deadlines.filter((d) => d.completed).length;
-  const remainingCount = deadlines.filter((d) => !d.completed).length;
-  const dueTodayCount = deadlines.filter(
-    (d) => !d.completed && d.dueCategory === 'due_today'
-  ).length;
+  const urgentCount = useMemo(() => {
+    let count = 0;
+    for (const m of messages) {
+      if (m.importance === 'urgent' || m.importance === 'important') {
+        count += 1;
+      }
+    }
+    return count;
+  }, [messages]);
 
-  const allTransactions = extractPaymentTransactions(messages, smsMode);
+  const { completedCount, remainingCount, dueTodayCount } = useMemo(() => {
+    let completed = 0;
+    let remaining = 0;
+    let dueToday = 0;
+    for (const d of deadlines) {
+      if (d.completed) {
+        completed += 1;
+      } else {
+        remaining += 1;
+        if (d.dueCategory === 'due_today') {
+          dueToday += 1;
+        }
+      }
+    }
+    return { completedCount: completed, remainingCount: remaining, dueTodayCount: dueToday };
+  }, [deadlines]);
 
-  const monthlyMoney = summarizeTransactions(
-    filterTransactionsByPeriod(allTransactions, 'month', '', '')
+  const allTransactions = useMemo(
+    () => transactions ?? extractPaymentTransactions(messages, smsMode),
+    [transactions, messages, smsMode]
   );
 
-  const isVisible = (featureId: string) => !hiddenFeatureIds.includes(featureId);
+  const monthlyMoney = useMemo(
+    () =>
+      summarizeTransactions(
+        filterTransactionsByPeriod(allTransactions, 'month', '', '')
+      ),
+    [allTransactions]
+  );
+
+  const hiddenFeatureSet = useMemo(
+    () => new Set(hiddenFeatureIds),
+    [hiddenFeatureIds]
+  );
+
+  const isVisible = (featureId: string) => !hiddenFeatureSet.has(featureId);
 
   const showMainGrid =
     isVisible('messages') ||
@@ -120,10 +176,24 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     isVisible('deadlines');
   const showAdditionalGrid = isVisible('money_summary') || isVisible('custom_space');
   const showContentGrid = isVisible('newsletter_reader') || isVisible('offerbox');
+  const showSavedSpamGrid = isVisible('saved_messages') || isVisible('spam_messages');
   const showWatchFamilyGrid = isVisible('message_watch') || isVisible('family_connect');
-  const visibleCustomTrackers = customTrackers.filter((t) =>
-    isVisible(`custom:${t.id}`)
+
+  const visibleCustomTrackers = useMemo(
+    () => customTrackers.filter((t) => !hiddenFeatureSet.has(`custom:${t.id}`)),
+    [customTrackers, hiddenFeatureSet]
   );
+
+  const customTrackerEvaluations = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof evaluateCustomTracker>>();
+    for (const tracker of visibleCustomTrackers) {
+      map.set(
+        tracker.id,
+        evaluateCustomTracker(tracker, messages, deadlines, allTransactions, language)
+      );
+    }
+    return map;
+  }, [visibleCustomTrackers, messages, deadlines, allTransactions, language]);
 
   const renderHideButton = (featureId: string, label: string) => (
     <button
@@ -226,6 +296,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           onDismiss={onDismissPinnedMessage}
         />
       )}
+
+      {/* AutoPay & Mobile Recharge Reminder Cards */}
+      <FinanceHomeReminderCards
+        reminders={financeReminders}
+        language={language}
+        onOpenFinanceTab={onOpenFinanceTab}
+        onDismiss={onDismissFinanceReminder}
+      />
 
       {/* Four Main Accessible Cards */}
       {showMainGrid && (
@@ -382,6 +460,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         </section>
       )}
 
+      {/* Sponsored Local Advertisement Card: Vatika – Sitamarhi */}
+      <SponsoredLocalAdCard
+        business={VATIKA_SITAMARHI_BUSINESS}
+        onExplore={onOpenSponsoredStore}
+      />
+
       {/* Newsletter Reader & OfferBox Section */}
       {showContentGrid && (
         <section
@@ -436,6 +520,70 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                   </div>
                   <p className="text-sm text-slate-600">
                     Discover discounts, coupons and special deals received from your subscribed brands and stores.
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* Saved Messages & Spam Messages Cards */}
+      {showSavedSpamGrid && (
+        <section
+          aria-label="Saved Messages and Spam Messages"
+          className="grid grid-cols-1 sm:grid-cols-2 gap-4"
+        >
+          {isVisible('saved_messages') && (
+            <div className="relative">
+              {renderHideButton('saved_messages', 'Saved Messages')}
+              <button
+                type="button"
+                onClick={() => onNavigate('saved-messages')}
+                data-testid="home-card-saved-messages"
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center">
+                    <Bookmark className="w-6 h-6 text-amber-700" />
+                  </div>
+                  <div className="pt-1">
+                    <h2 className="text-lg font-bold text-slate-900">Saved Messages</h2>
+                    <p className="text-xs font-semibold text-amber-800 tabular-nums">
+                      {savedCount} {savedCount === 1 ? 'message' : 'messages'} saved
+                    </p>
+                  </div>
+                  <p className="text-sm text-slate-600">
+                    Your important messages, always within reach.
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+
+          {isVisible('spam_messages') && (
+            <div className="relative">
+              {renderHideButton('spam_messages', 'Spam Messages')}
+              <button
+                type="button"
+                onClick={() => onNavigate('spam-messages')}
+                data-testid="home-card-spam-messages"
+                className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center">
+                    <ShieldAlert className="w-6 h-6 text-rose-700" />
+                  </div>
+                  <div className="pt-1">
+                    <h2 className="text-lg font-bold text-slate-900">Spam Messages</h2>
+                    <p className="text-xs font-semibold text-rose-800 tabular-nums">
+                      {spamCount} {spamCount === 1 ? 'message' : 'messages'} flagged
+                    </p>
+                  </div>
+                  <p className="text-sm text-slate-600">
+                    Unwanted and suspicious messages collected in one place.
                   </p>
                 </div>
                 <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
@@ -545,13 +693,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       {visibleCustomTrackers.length > 0 && (
         <section aria-label="My Custom Spaces" className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           {visibleCustomTrackers.map((tracker) => {
-            const evalResult = evaluateCustomTracker(
-              tracker,
-              messages,
-              deadlines,
-              allTransactions,
-              language
-            );
+            const evalResult = customTrackerEvaluations.get(tracker.id)!;
             const featureId = `custom:${tracker.id}`;
             return (
               <div key={tracker.id} className="relative">
@@ -617,4 +759,4 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       </button>
     </div>
   );
-};
+});

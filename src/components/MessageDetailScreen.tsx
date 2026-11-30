@@ -1,12 +1,15 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  Bookmark,
   CalendarClock,
   Check,
   Eye,
   EyeOff,
   MessageCircleQuestion,
   Pin,
+  RotateCcw,
+  ShieldAlert,
   ShieldCheck,
   Volume2,
   VolumeX,
@@ -20,9 +23,23 @@ interface MessageDetailScreenProps {
   language: LanguageCode;
   speechRate: number;
   isShownOnHomepage: boolean;
+  isHomeNotification?: boolean;
+  homeStatusDescription?: string;
+  isSaved?: boolean;
+  isSpam?: boolean;
+  spamReason?: string;
+  onToggleSave?: (messageId: string) => void;
+  onToggleSpam?: (messageId: string) => void;
   onToggleShowOnHomepage: (messageId: string) => void;
   onAskFollowUp: (message: VaaniMessage) => void;
   onOpenDeadlines: () => void;
+}
+
+function maskSensitiveOtpOrPinText(text: string): string {
+  return text.replace(
+    /((?:delivery\s+authentication\s+code\s*(?:\(DAC\))?|delivery\s+otp|verification\s+otp|one[\s-]?time[\s-]?password|otp|dac|pin|security\s+code)\s*(?:is|:)?\s*)(\d{4,6})\b/gi,
+    (_m, prefix: string, code: string) => `${prefix}${'•'.repeat(code.length)}`
+  );
 }
 
 export const MessageDetailScreen: React.FC<MessageDetailScreenProps> = ({
@@ -30,6 +47,13 @@ export const MessageDetailScreen: React.FC<MessageDetailScreenProps> = ({
   language,
   speechRate,
   isShownOnHomepage,
+  isHomeNotification = false,
+  homeStatusDescription,
+  isSaved = false,
+  isSpam = false,
+  spamReason,
+  onToggleSave,
+  onToggleSpam,
   onToggleShowOnHomepage,
   onAskFollowUp,
   onOpenDeadlines,
@@ -91,7 +115,7 @@ export const MessageDetailScreen: React.FC<MessageDetailScreenProps> = ({
 
   const displayOriginal =
     message.hasSensitiveOtpOrPin && !revealSensitive
-      ? message.originalText.replace(/\b4829\b/g, '••••')
+      ? maskSensitiveOtpOrPinText(message.originalText)
       : message.originalText;
 
   return (
@@ -140,29 +164,112 @@ export const MessageDetailScreen: React.FC<MessageDetailScreenProps> = ({
           </p>
         </div>
 
-        <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-3">
-          <button
-            type="button"
-            onClick={() => onToggleShowOnHomepage(message.id)}
-            aria-pressed={isShownOnHomepage}
-            className={`min-h-[40px] px-3.5 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
-              isShownOnHomepage
-                ? 'bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200'
-                : 'bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200'
-            }`}
-          >
-            {isShownOnHomepage ? (
-              <>
-                <Check className="w-4 h-4 text-teal-700" />
-                <span>Shown on Homepage</span>
-              </>
-            ) : (
-              <>
-                <Pin className="w-4 h-4 text-slate-700" />
-                <span>Show on Homepage</span>
-              </>
+        <div className="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs space-y-0.5">
+            {isSpam && (
+              <p className="font-bold text-rose-700 inline-flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4" />
+                <span>In Spam Messages{spamReason ? ` · ${spamReason}` : ''}</span>
+              </p>
             )}
-          </button>
+            {(isHomeNotification || isShownOnHomepage) && (
+              <p
+                className={`font-bold inline-flex items-center gap-1.5 ${
+                  isShownOnHomepage ? 'text-teal-800' : 'text-slate-600'
+                }`}
+                data-testid="message-home-status"
+              >
+                {isShownOnHomepage ? (
+                  <>
+                    <Check className="w-4 h-4 text-teal-700" />
+                    <span>Status: Visible on Home Screen</span>
+                  </>
+                ) : (
+                  <>
+                    <EyeOff className="w-4 h-4 text-slate-500" />
+                    <span>Status: Hidden from Home Screen</span>
+                  </>
+                )}
+              </p>
+            )}
+            {homeStatusDescription && (
+              <p className="text-slate-500 font-medium">{homeStatusDescription}</p>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 ml-auto">
+            {onToggleSave && !isSpam && (
+              <button
+                type="button"
+                onClick={() => onToggleSave(message.id)}
+                aria-pressed={isSaved}
+                data-testid="detail-save-message-btn"
+                className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap border ${
+                  isSaved
+                    ? 'bg-amber-50 hover:bg-amber-100 text-amber-900 border-amber-200'
+                    : 'bg-slate-50 hover:bg-slate-100 text-slate-800 border-slate-200'
+                }`}
+              >
+                <Bookmark
+                  className={`w-4 h-4 ${
+                    isSaved ? 'fill-amber-600 text-amber-700' : 'text-slate-600'
+                  }`}
+                />
+                <span>{isSaved ? 'Saved' : 'Save Message'}</span>
+              </button>
+            )}
+
+            {onToggleSpam && (
+              <button
+                type="button"
+                onClick={() => onToggleSpam(message.id)}
+                data-testid="detail-toggle-spam-btn"
+                className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap border ${
+                  isSpam
+                    ? 'bg-teal-50 hover:bg-teal-100 text-teal-900 border-teal-200'
+                    : 'bg-slate-50 hover:bg-rose-50 text-slate-800 hover:text-rose-800 border-slate-200 hover:border-rose-200'
+                }`}
+              >
+                {isSpam ? (
+                  <>
+                    <RotateCcw className="w-4 h-4 text-teal-700" />
+                    <span>Restore to Mere Messages</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldAlert className="w-4 h-4" />
+                    <span>Mark as Spam</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {!isSpam && (
+              <button
+                type="button"
+                onClick={() => onToggleShowOnHomepage(message.id)}
+                aria-pressed={isShownOnHomepage}
+                data-testid="toggle-home-visibility-btn"
+                className={`min-h-[42px] px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-2 transition-colors whitespace-nowrap ${
+                  isShownOnHomepage
+                    ? 'bg-slate-100 hover:bg-slate-200 text-slate-900 border border-slate-200'
+                    : 'bg-teal-50 hover:bg-teal-100 text-teal-900 border border-teal-200'
+                }`}
+              >
+                {isShownOnHomepage ? (
+                  <>
+                    <EyeOff className="w-4 h-4 text-slate-700" />
+                    <span>Hide from Home Screen</span>
+                  </>
+                ) : (
+                  <>
+                    <Pin className="w-4 h-4 text-teal-700" />
+                    <span>Show on Home Screen</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

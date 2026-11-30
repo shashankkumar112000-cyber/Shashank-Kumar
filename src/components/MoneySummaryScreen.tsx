@@ -1,24 +1,33 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  CalendarClock,
   Car,
   ChevronDown,
   ChevronUp,
+  Gift,
   IndianRupee,
   Landmark,
   Receipt,
   Repeat,
   ShoppingBag,
+  Smartphone,
   Utensils,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import type {
+  AutoPayMandate,
+  AutoPayNotificationSettings,
   DetectedNotificationTransaction,
+  FinanceReminderRecord,
   LanguageCode,
+  MobileRechargeRecord,
   MoneyPeriodFilter,
+  MoneyTabFilter,
   PaymentAppId,
+  PaymentOfferRecord,
   SmartExpenseTrackingState,
   SmsConnectionMode,
   SpendingCategory,
@@ -34,14 +43,28 @@ import { speakText, stopSpeaking } from '../services/voiceService';
 import type { AndroidNotificationRuntimeStatus } from '../services/androidNotificationBridge';
 import { SmartExpenseTrackerSection } from './SmartExpenseTrackerSection';
 import { PaymentNotificationsModal } from './PaymentNotificationsModal';
+import { AutoPayDashboard } from './AutoPayDashboard';
+import { RechargeDashboard } from './RechargeDashboard';
+import { CashbackOffersDashboard } from './CashbackOffersDashboard';
 
 interface MoneySummaryScreenProps {
   messages: VaaniMessage[];
   smsMode: SmsConnectionMode;
   language: LanguageCode;
   speechRate: number;
+  initialTab?: MoneyTabFilter;
   smartExpenseState: SmartExpenseTrackingState;
   notificationRuntimeStatus: AndroidNotificationRuntimeStatus;
+  autoPayMandates: AutoPayMandate[];
+  mobileRecharges: MobileRechargeRecord[];
+  paymentOffers: PaymentOfferRecord[];
+  autoPaySettings: AutoPayNotificationSettings;
+  financeReminders: FinanceReminderRecord[];
+  onUpdateAutoPaySettings: (next: AutoPayNotificationSettings) => void;
+  onIngestFinanceMessage: (
+    rawText: string,
+    sender?: string
+  ) => Promise<{ detected: boolean; message: string }>;
   onTogglePaymentApp: (appId: PaymentAppId) => void;
   onAcceptPaymentConsent: (accepted: boolean) => void;
   onToggleTrackingPause: () => void;
@@ -91,8 +114,16 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
   smsMode,
   language,
   speechRate,
+  initialTab,
   smartExpenseState,
   notificationRuntimeStatus,
+  autoPayMandates,
+  mobileRecharges,
+  paymentOffers,
+  autoPaySettings,
+  financeReminders,
+  onUpdateAutoPaySettings,
+  onIngestFinanceMessage,
   onTogglePaymentApp,
   onAcceptPaymentConsent,
   onToggleTrackingPause,
@@ -105,7 +136,7 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
   onOpenMessage,
   onOpenAccounts,
 }) => {
-  const [period, setPeriod] = useState<MoneyPeriodFilter>('month');
+  const [activeTab, setActiveTab] = useState<MoneyTabFilter>(initialTab ?? 'month');
   const [customStart, setCustomStart] = useState('2026-11-01');
   const [customEnd, setCustomEnd] = useState('2026-11-22');
   const [selectedCategory, setSelectedCategory] = useState<'All' | SpendingCategory>('All');
@@ -113,6 +144,24 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
   const [expandedTxId, setExpandedTxId] = useState<string | null>(null);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isConnectModalOpen, setIsConnectModalOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
+
+  const period: MoneyPeriodFilter =
+    activeTab === 'autopay' ||
+    activeTab === 'recharge' ||
+    activeTab === 'cashback_offers'
+      ? 'month'
+      : activeTab;
+
+  const knownMessageIds = useMemo(
+    () => new Set(messages.map((m) => m.id)),
+    [messages]
+  );
 
   const allTransactions = useMemo(
     () => extractPaymentTransactions(messages, smsMode),
@@ -200,9 +249,189 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
     />
   );
 
+  // Highlight friendly sentences requested by user (grounded in filtered transactions)
+  const amitReceived = periodTransactions.find(
+    (t) => t.direction === 'received' && t.counterparty.toLowerCase().includes('amit')
+  );
+  const shonuSent = periodTransactions.find(
+    (t) => t.direction === 'spent' && t.counterparty.toLowerCase().includes('shonu')
+  );
+
+  const tabBarElement = (
+    <section aria-label="Paisa Ka Hisaab sections and time filters" className="space-y-3">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1" role="tablist">
+        {PERIOD_OPTIONS.map((opt) => {
+          const active = activeTab === opt.id;
+          return (
+            <button
+              key={opt.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => {
+                stopSpeaking();
+                setIsSpeaking(false);
+                setActiveTab(opt.id);
+              }}
+              className={`min-h-[46px] px-4 py-2 rounded-xl text-sm font-bold whitespace-nowrap shrink-0 transition-colors ${
+                active
+                  ? 'bg-slate-900 text-white'
+                  : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
+              }`}
+            >
+              {language === 'hi' ? opt.labelHi : opt.label}
+            </button>
+          );
+        })}
+
+        {/* AutoPay Tab Button: Light sky-blue background, dark blue text, calendar/recurring icon */}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'autopay'}
+          data-testid="tab-autopay"
+          onClick={() => {
+            stopSpeaking();
+            setIsSpeaking(false);
+            setActiveTab('autopay');
+          }}
+          className={`min-h-[46px] px-4 py-2 rounded-xl text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+            activeTab === 'autopay'
+              ? 'bg-sky-200 text-blue-950 border-2 border-sky-700'
+              : 'bg-sky-100 hover:bg-sky-200 text-blue-950 border border-sky-200'
+          }`}
+        >
+          <CalendarClock className="w-4 h-4 shrink-0" />
+          <span>AutoPay</span>
+        </button>
+
+        {/* Recharge Tab Button */}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'recharge'}
+          data-testid="tab-recharge"
+          onClick={() => {
+            stopSpeaking();
+            setIsSpeaking(false);
+            setActiveTab('recharge');
+          }}
+          className={`min-h-[46px] px-4 py-2 rounded-xl text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+            activeTab === 'recharge'
+              ? 'bg-indigo-200 text-indigo-950 border-2 border-indigo-700'
+              : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-950 border border-indigo-200'
+          }`}
+        >
+          <Smartphone className="w-4 h-4 shrink-0" />
+          <span>Recharge</span>
+        </button>
+
+        {/* Cashback & Offers Tab Button */}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'cashback_offers'}
+          data-testid="tab-cashback-offers"
+          onClick={() => {
+            stopSpeaking();
+            setIsSpeaking(false);
+            setActiveTab('cashback_offers');
+          }}
+          className={`min-h-[46px] px-4 py-2 rounded-xl text-sm font-bold whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 transition-colors ${
+            activeTab === 'cashback_offers'
+              ? 'bg-amber-200 text-orange-950 border-2 border-amber-700'
+              : 'bg-amber-50 hover:bg-amber-100 text-orange-950 border border-amber-200'
+          }`}
+        >
+          <Gift className="w-4 h-4 shrink-0" />
+          <span>Cashback &amp; Offers</span>
+        </button>
+      </div>
+
+      {activeTab === 'custom' && (
+        <div className="p-4 rounded-2xl bg-white border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <label className="block">
+            <span className="text-xs font-bold text-slate-600 block mb-1">
+              From Date
+            </span>
+            <input
+              type="date"
+              value={customStart}
+              onChange={(e) => setCustomStart(e.target.value)}
+              className="w-full min-h-[46px] px-3 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 font-mono-data"
+            />
+          </label>
+          <label className="block">
+            <span className="text-xs font-bold text-slate-600 block mb-1">
+              To Date
+            </span>
+            <input
+              type="date"
+              value={customEnd}
+              onChange={(e) => setCustomEnd(e.target.value)}
+              className="w-full min-h-[46px] px-3 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 font-mono-data"
+            />
+          </label>
+        </div>
+      )}
+    </section>
+  );
+
+  if (activeTab === 'autopay') {
+    return (
+      <div className="space-y-5">
+        {tabBarElement}
+        <AutoPayDashboard
+          mandates={autoPayMandates}
+          settings={autoPaySettings}
+          activeReminders={financeReminders.filter((r) => r.reminderType === 'autopay')}
+          language={language}
+          speechRate={speechRate}
+          knownMessageIds={knownMessageIds}
+          onUpdateSettings={onUpdateAutoPaySettings}
+          onIngestMessageText={onIngestFinanceMessage}
+          onOpenMessage={onOpenMessage}
+        />
+      </div>
+    );
+  }
+
+  if (activeTab === 'recharge') {
+    return (
+      <div className="space-y-5">
+        {tabBarElement}
+        <RechargeDashboard
+          recharges={mobileRecharges}
+          language={language}
+          speechRate={speechRate}
+          knownMessageIds={knownMessageIds}
+          onIngestMessageText={onIngestFinanceMessage}
+          onOpenMessage={onOpenMessage}
+        />
+      </div>
+    );
+  }
+
+  if (activeTab === 'cashback_offers') {
+    return (
+      <div className="space-y-5">
+        {tabBarElement}
+        <CashbackOffersDashboard
+          offers={paymentOffers}
+          language={language}
+          speechRate={speechRate}
+          knownMessageIds={knownMessageIds}
+          onIngestMessageText={onIngestFinanceMessage}
+          onOpenMessage={onOpenMessage}
+        />
+      </div>
+    );
+  }
+
   if (allTransactions.length === 0) {
     return (
       <div className="space-y-5">
+        {tabBarElement}
         <div className="p-6 sm:p-8 rounded-3xl bg-white border border-slate-200 text-center space-y-4">
           <div className="w-14 h-14 rounded-2xl bg-slate-100 flex items-center justify-center mx-auto">
             <IndianRupee className="w-7 h-7 text-slate-600" />
@@ -228,16 +457,10 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
     );
   }
 
-  // Highlight friendly sentences requested by user (grounded in filtered transactions)
-  const amitReceived = periodTransactions.find(
-    (t) => t.direction === 'received' && t.counterparty.toLowerCase().includes('amit')
-  );
-  const shonuSent = periodTransactions.find(
-    (t) => t.direction === 'spent' && t.counterparty.toLowerCase().includes('shonu')
-  );
-
   return (
     <div className="space-y-5">
+      {tabBarElement}
+
       {/* Voice-Friendly Summary Card */}
       <section className="p-5 sm:p-6 rounded-3xl bg-teal-50/80 border border-teal-200 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -290,62 +513,6 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
                 • You sent {formatInr(shonuSent.amount)} to Shonu
               </span>
             )}
-          </div>
-        )}
-      </section>
-
-      {/* Time Period Filter Buttons */}
-      <section aria-label="Time filters" className="space-y-3">
-        <div className="flex items-center gap-2 overflow-x-auto pb-1" role="tablist">
-          {PERIOD_OPTIONS.map((opt) => {
-            const active = period === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                onClick={() => {
-                  stopSpeaking();
-                  setIsSpeaking(false);
-                  setPeriod(opt.id);
-                }}
-                className={`min-h-[46px] px-4 py-2 rounded-xl text-sm font-bold whitespace-nowrap shrink-0 transition-colors ${
-                  active
-                    ? 'bg-slate-900 text-white'
-                    : 'bg-white text-slate-700 border border-slate-200 hover:bg-slate-100'
-                }`}
-              >
-                {language === 'hi' ? opt.labelHi : opt.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {period === 'custom' && (
-          <div className="p-4 rounded-2xl bg-white border border-slate-200 grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <label className="block">
-              <span className="text-xs font-bold text-slate-600 block mb-1">
-                From Date
-              </span>
-              <input
-                type="date"
-                value={customStart}
-                onChange={(e) => setCustomStart(e.target.value)}
-                className="w-full min-h-[46px] px-3 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 font-mono-data"
-              />
-            </label>
-            <label className="block">
-              <span className="text-xs font-bold text-slate-600 block mb-1">
-                To Date
-              </span>
-              <input
-                type="date"
-                value={customEnd}
-                onChange={(e) => setCustomEnd(e.target.value)}
-                className="w-full min-h-[46px] px-3 rounded-xl bg-slate-50 border border-slate-300 text-sm font-semibold text-slate-900 font-mono-data"
-              />
-            </label>
           </div>
         )}
       </section>

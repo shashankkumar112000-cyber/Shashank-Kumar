@@ -17,11 +17,16 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import type {
+  AutoPayMandate,
   ConversationTurn,
   DeadlineTask,
+  FinanceReminderRecord,
   LanguageCode,
   MessageWatchAlert,
   MessageWatchEvent,
+  MobileRechargeRecord,
+  PaymentOfferRecord,
+  PaymentTransaction,
   VaaniMessage,
   VoiceModalPhase,
 } from '../types/vaani';
@@ -48,6 +53,11 @@ interface VoiceAssistantModalProps {
   deadlines: DeadlineTask[];
   watchAlerts?: MessageWatchAlert[];
   watchEvents?: MessageWatchEvent[];
+  transactions?: PaymentTransaction[];
+  autoPayMandates?: AutoPayMandate[];
+  mobileRecharges?: MobileRechargeRecord[];
+  paymentOffers?: PaymentOfferRecord[];
+  financeReminders?: FinanceReminderRecord[];
   onClose: () => void;
   onReturnHome: () => void;
   onOpenMessage: (messageId: string) => void;
@@ -71,6 +81,11 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
   deadlines,
   watchAlerts,
   watchEvents,
+  transactions,
+  autoPayMandates,
+  mobileRecharges,
+  paymentOffers,
+  financeReminders,
   onClose,
   onReturnHome,
   onOpenMessage,
@@ -88,6 +103,7 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
 
   const recognizerRef = useRef<SpeechRecognitionLike | null>(null);
   const timerRef = useRef<number | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
   const transcriptRef = useRef('');
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
@@ -95,10 +111,24 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
   const copy = getUiCopy(language);
   const examples = EXAMPLE_PROMPTS[language] ?? EXAMPLE_PROMPTS.hinglish;
 
+  const scheduleTextareaFocus = (delayMs: number) => {
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+    }
+    focusTimerRef.current = window.setTimeout(() => {
+      focusTimerRef.current = null;
+      textareaRef.current?.focus();
+    }, delayMs);
+  };
+
   const stopTimerAndMic = () => {
     if (timerRef.current !== null) {
       window.clearInterval(timerRef.current);
       timerRef.current = null;
+    }
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = null;
     }
     if (recognizerRef.current) {
       try {
@@ -232,6 +262,11 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
       deadlines,
       watchAlerts,
       watchEvents,
+      transactions,
+      autoPayMandates,
+      mobileRecharges,
+      paymentOffers,
+      financeReminders,
       history: existingHistory,
       focusedMessageId: focusedMessage?.id,
     });
@@ -273,7 +308,7 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
       setMicError(null);
       setIsEditing(true);
       setPhase('review');
-      setTimeout(() => textareaRef.current?.focus(), 60);
+      scheduleTextareaFocus(60);
     } else {
       startListeningSession();
     }
@@ -467,7 +502,7 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
                       type="button"
                       onClick={() => {
                         setIsEditing(true);
-                        setTimeout(() => textareaRef.current?.focus(), 40);
+                        scheduleTextareaFocus(40);
                       }}
                       className="text-xs font-semibold text-teal-700 hover:underline flex items-center gap-1"
                     >
@@ -548,7 +583,7 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
                   type="button"
                   onClick={() => {
                     setIsEditing(true);
-                    setTimeout(() => textareaRef.current?.focus(), 40);
+                    scheduleTextareaFocus(40);
                   }}
                   className="min-h-[48px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-900 font-semibold text-sm flex items-center justify-center gap-2 transition-colors"
                 >

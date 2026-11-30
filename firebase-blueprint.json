@@ -1,0 +1,899 @@
+{
+  "entities": {
+    "UserPrivateProfile": {
+      "title": "UserPrivateProfile",
+      "description": "Private PII record for an authenticated VaaniSetu user.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email address.",
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Optional user display name.",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last-updated timestamp."
+        }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "Language, voice rate, hidden dashboard features, pinned home message, and audio digest preferences for a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the owner.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "language": {
+          "type": "string",
+          "enum": ["hinglish", "hi", "en", "mr", "ta", "te", "bn", "gu", "kn", "pa", "ml"],
+          "maxLength": 16
+        },
+        "speechRate": {
+          "type": "number",
+          "description": "Normalized voice playback rate between 0.5 and 3.0."
+        },
+        "autoSpeak": {
+          "type": "boolean"
+        },
+        "hiddenFeatureIds": {
+          "type": "array",
+          "description": "Bounded list of hidden dashboard feature IDs (max 50)."
+        },
+        "pinnedHomeMessageId": {
+          "type": "string",
+          "description": "Pinned homepage important message ID or empty string when dismissed.",
+          "maxLength": 128
+        },
+        "audioDigestSelectedFeatureIds": {
+          "type": "array",
+          "description": "Bounded list of selected feature IDs for daily audio digest (max 50)."
+        },
+        "audioDigestListeningMode": {
+          "type": "string",
+          "enum": ["new_only", "all"],
+          "maxLength": 16
+        },
+        "audioDigestAnnounceEmptySections": {
+          "type": "boolean"
+        },
+        "audioDigestPlayedIds": {
+          "type": "array",
+          "description": "Bounded list of recently played audio digest item IDs (max 500)."
+        },
+        "hiddenOfferIds": {
+          "type": "array",
+          "description": "Bounded list of hidden OfferBox offer IDs (max 200)."
+        },
+        "readNewsletterIds": {
+          "type": "array",
+          "description": "Bounded list of read Newsletter Padhein IDs (max 500)."
+        },
+        "savedMessageIds": {
+          "type": "array",
+          "description": "Bounded list of user-saved message IDs (max 500)."
+        },
+        "manualSpamMessageIds": {
+          "type": "array",
+          "description": "Bounded list of manually marked spam message IDs (max 500)."
+        },
+        "restoredNonSpamMessageIds": {
+          "type": "array",
+          "description": "Bounded list of message IDs restored from Spam to Mere Messages (max 500)."
+        },
+        "deletedMessageIds": {
+          "type": "array",
+          "description": "Bounded list of permanently deleted spam message IDs (max 500)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "language",
+        "speechRate",
+        "autoSpeak",
+        "hiddenFeatureIds",
+        "pinnedHomeMessageId",
+        "audioDigestSelectedFeatureIds",
+        "audioDigestListeningMode",
+        "audioDigestAnnounceEmptySections",
+        "audioDigestPlayedIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ConnectedGmailAccountDoc": {
+      "title": "ConnectedGmailAccountDoc",
+      "description": "Non-secret metadata for a connected Gmail account (OAuth tokens are never stored in Firestore).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 320
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "slotName": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "emailCount": {
+          "type": "number"
+        },
+        "newsletterCount": {
+          "type": "number"
+        },
+        "lastSyncedAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "lastSyncedLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "connectedAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "accountId",
+        "email",
+        "slotName",
+        "emailCount",
+        "newsletterCount",
+        "connectedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomTrackerDoc": {
+      "title": "CustomTrackerDoc",
+      "description": "User-created custom section tracker (Apna Section Banaiye).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "presetRole": {
+          "type": "string",
+          "enum": ["patient", "business", "student", "custom"],
+          "maxLength": 24
+        },
+        "topics": {
+          "type": "array",
+          "description": "Bounded list of tracker topics (max 20)."
+        },
+        "keywords": {
+          "type": "array",
+          "description": "Bounded list of custom keywords (max 50)."
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "name",
+        "presetRole",
+        "topics",
+        "keywords",
+        "createdAtLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MessageWatchAlertDoc": {
+      "title": "MessageWatchAlertDoc",
+      "description": "Message watch alert rule for Intezaar Wale Messages.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "alertName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "sender": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "keywords": {
+          "type": "array",
+          "description": "Bounded list of watch keywords (max 30)."
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Banking", "Bills", "Healthcare", "Government", "Other"],
+          "maxLength": 24
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "paused", "received"],
+          "maxLength": 24
+        },
+        "keepMonitoring": {
+          "type": "boolean"
+        },
+        "createdAtLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "notificationCombo": {
+          "type": "string",
+          "enum": [
+            "sound_only",
+            "vibration_only",
+            "voice_only",
+            "sound_vibration",
+            "voice_vibration",
+            "sound_voice_vibration"
+          ],
+          "maxLength": 32
+        },
+        "matchedMessageIds": {
+          "type": "array",
+          "description": "Bounded list of matched message IDs (max 100)."
+        },
+        "lastMatchedAtLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "alertName",
+        "sender",
+        "keywords",
+        "description",
+        "category",
+        "status",
+        "keepMonitoring",
+        "createdAtLabel",
+        "notificationCombo",
+        "matchedMessageIds",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SmartExpenseConfig": {
+      "title": "SmartExpenseConfig",
+      "description": "User consent and enabled payment app settings for Smart Expense Tracking.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "enabledAppIds": {
+          "type": "array",
+          "description": "Bounded list of enabled payment app IDs (max 10)."
+        },
+        "trackingPaused": {
+          "type": "boolean"
+        },
+        "consentAccepted": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "enabledAppIds",
+        "trackingPaused",
+        "consentAccepted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SmartExpenseDoc": {
+      "title": "SmartExpenseDoc",
+      "description": "Detected or user-edited Smart Expense transaction entry inside Paisa Ka Hisaab.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fingerprint": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "appId": {
+          "type": "string",
+          "enum": ["gpay", "phonepe", "paytm", "other"],
+          "maxLength": 24
+        },
+        "appName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "amount": {
+          "type": "number"
+        },
+        "direction": {
+          "type": "string",
+          "enum": ["received", "spent", "unknown"],
+          "maxLength": 16
+        },
+        "counterparty": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Food", "Shopping", "Travel", "Bills", "Transfers"],
+          "maxLength": 24
+        },
+        "dateIso": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "dateLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "timeLabel": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "referenceId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "sourceLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "rawNotificationText": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "needsConfirmation": {
+          "type": "boolean"
+        },
+        "isUserEdited": {
+          "type": "boolean"
+        },
+        "isSampleTest": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "fingerprint",
+        "appId",
+        "appName",
+        "direction",
+        "counterparty",
+        "category",
+        "dateIso",
+        "dateLabel",
+        "timeLabel",
+        "sourceLabel",
+        "rawNotificationText",
+        "needsConfirmation",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AutoPaySettingsDoc": {
+      "title": "AutoPaySettingsDoc",
+      "description": "User AutoPay reminder preferences and dismissed home reminder keys.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "preset": {
+          "type": "string",
+          "enum": ["2", "3", "5", "7", "custom"],
+          "maxLength": 16
+        },
+        "daysBefore": {
+          "type": "number"
+        },
+        "dismissedReminderKeys": {
+          "type": "array",
+          "description": "Bounded list of dismissed finance reminder keys (max 200)."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "preset",
+        "daysBefore",
+        "dismissedReminderKeys",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AutoPayMandateDoc": {
+      "title": "AutoPayMandateDoc",
+      "description": "Detected recurring AutoPay subscription/mandate record.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "serviceName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "amount": {
+          "type": "number"
+        },
+        "mandateLimit": {
+          "type": "number"
+        },
+        "activationDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "nextPaymentDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "lastPaymentDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "paymentFrequency": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["activated", "upcoming", "completed", "failed", "cancelled"],
+          "maxLength": 24
+        },
+        "mandateStatus": {
+          "type": "string",
+          "enum": ["active", "paused", "cancelled", "expired"],
+          "maxLength": 24
+        },
+        "paymentMethod": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "sourceMessageId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourceFingerprint": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "sourceChannel": {
+          "type": "string",
+          "enum": ["Demo SMS", "Demo Email", "Gmail", "Notification", "Manual"],
+          "maxLength": 24
+        },
+        "rawText": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "serviceName",
+        "paymentStatus",
+        "mandateStatus",
+        "sourceFingerprint",
+        "sourceChannel",
+        "rawText",
+        "isDemo",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MobileRechargeDoc": {
+      "title": "MobileRechargeDoc",
+      "description": "Detected prepaid/mobile recharge record with masked phone number.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "operator": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "amount": {
+          "type": "number"
+        },
+        "rechargeDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "validityDays": {
+          "type": "number"
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "dataAllowance": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "callingBenefits": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "planDetails": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "mobileNumberMasked": {
+          "type": "string",
+          "maxLength": 24
+        },
+        "sourceMessageId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourceFingerprint": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "sourceChannel": {
+          "type": "string",
+          "enum": ["Demo SMS", "Demo Email", "Gmail", "Notification", "Manual"],
+          "maxLength": 24
+        },
+        "rawText": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "operator",
+        "sourceFingerprint",
+        "sourceChannel",
+        "rawText",
+        "isDemo",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentOfferDoc": {
+      "title": "PaymentOfferDoc",
+      "description": "Detected promotional cashback, discount, or reward offer from payment apps.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "paymentPlatform": {
+          "type": "string",
+          "enum": ["Paytm", "PhonePe", "Google Pay", "Amazon Pay", "BHIM", "CRED", "MobiKwik", "Other Payment App"],
+          "maxLength": 32
+        },
+        "merchantName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "offerType": {
+          "type": "string",
+          "enum": ["cashback", "discount", "reward"],
+          "maxLength": 24
+        },
+        "offerTypeLabel": {
+          "type": "string",
+          "maxLength": 48
+        },
+        "applicableActivity": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "cashbackAmount": {
+          "type": "number"
+        },
+        "discountAmount": {
+          "type": "number"
+        },
+        "rewardLabel": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "minimumTransactionAmount": {
+          "type": "number"
+        },
+        "maximumCashbackLimit": {
+          "type": "number"
+        },
+        "offerDescription": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "expiryDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "termsAndConditions": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "offerLink": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "offerStatus": {
+          "type": "string",
+          "enum": ["active", "expiring_soon", "expired", "unknown_expiry"],
+          "maxLength": 24
+        },
+        "sourceMessageId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourceFingerprint": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "sourcePlatform": {
+          "type": "string",
+          "enum": ["Demo SMS", "Demo Email", "Gmail", "Notification", "Manual"],
+          "maxLength": 24
+        },
+        "rawText": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "paymentPlatform",
+        "offerType",
+        "offerTypeLabel",
+        "applicableActivity",
+        "offerDescription",
+        "offerStatus",
+        "sourceFingerprint",
+        "sourcePlatform",
+        "rawText",
+        "isDemo",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/private/profile": {
+      "schema": { "$ref": "#/entities/UserPrivateProfile" },
+      "description": "Private PII profile isolated per verified owner."
+    },
+    "/users/{userId}/settings/preferences": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "User preferences, hidden features, pinned home message, and audio digest settings."
+    },
+    "/users/{userId}/gmailAccounts/{accountId}": {
+      "schema": { "$ref": "#/entities/ConnectedGmailAccountDoc" },
+      "description": "Connected Gmail account metadata (no secrets/tokens) owned by userId."
+    },
+    "/users/{userId}/customTrackers/{trackerId}": {
+      "schema": { "$ref": "#/entities/CustomTrackerDoc" },
+      "description": "User custom section trackers (Apna Section Banaiye)."
+    },
+    "/users/{userId}/watchAlerts/{alertId}": {
+      "schema": { "$ref": "#/entities/MessageWatchAlertDoc" },
+      "description": "Message Watch alert rules owned by userId."
+    },
+    "/users/{userId}/settings/smartExpenseConfig": {
+      "schema": { "$ref": "#/entities/SmartExpenseConfig" },
+      "description": "Smart Expense Tracking consent and enabled payment app settings."
+    },
+    "/users/{userId}/smartExpenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/SmartExpenseDoc" },
+      "description": "Smart Expense Tracking detected transactions owned by userId."
+    },
+    "/users/{userId}/settings/autoPaySettings": {
+      "schema": { "$ref": "#/entities/AutoPaySettingsDoc" },
+      "description": "AutoPay reminder timing preferences and dismissed reminder keys."
+    },
+    "/users/{userId}/autoPayMandates/{mandateId}": {
+      "schema": { "$ref": "#/entities/AutoPayMandateDoc" },
+      "description": "Detected AutoPay mandates/subscriptions owned by userId."
+    },
+    "/users/{userId}/mobileRecharges/{rechargeId}": {
+      "schema": { "$ref": "#/entities/MobileRechargeDoc" },
+      "description": "Detected mobile recharge records owned by userId."
+    },
+    "/users/{userId}/paymentOffers/{offerId}": {
+      "schema": { "$ref": "#/entities/PaymentOfferDoc" },
+      "description": "Detected payment-app cashback, discount, and reward offers owned by userId."
+    }
+  }
+}

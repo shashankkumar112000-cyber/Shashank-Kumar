@@ -1,12 +1,18 @@
 import type {
+  AutoPayMandate,
   ConversationTurn,
   DeadlineTask,
+  FinanceReminderRecord,
   LanguageCode,
   MessageWatchAlert,
   MessageWatchEvent,
+  MobileRechargeRecord,
+  PaymentOfferRecord,
   PaymentTransaction,
   VaaniMessage,
 } from '../types/vaani';
+import { answerFinanceVoiceQuery } from './autopayRechargeParser';
+import { answerCashbackOfferVoiceQuery } from './cashbackOfferParser';
 
 export interface AssistantResponse {
   answer: string;
@@ -23,6 +29,10 @@ export async function askAssistant(params: {
   transactions?: PaymentTransaction[];
   watchAlerts?: MessageWatchAlert[];
   watchEvents?: MessageWatchEvent[];
+  autoPayMandates?: AutoPayMandate[];
+  mobileRecharges?: MobileRechargeRecord[];
+  paymentOffers?: PaymentOfferRecord[];
+  financeReminders?: FinanceReminderRecord[];
   history?: ConversationTurn[];
   focusedMessageId?: string;
 }): Promise<AssistantResponse> {
@@ -42,6 +52,10 @@ export async function askAssistant(params: {
         transactions: params.transactions ?? [],
         watchAlerts: params.watchAlerts ?? [],
         watchEvents: params.watchEvents ?? [],
+        autoPayMandates: params.autoPayMandates ?? [],
+        mobileRecharges: params.mobileRecharges ?? [],
+        paymentOffers: params.paymentOffers ?? [],
+        financeReminders: params.financeReminders ?? [],
         history: (params.history ?? []).map((t) => ({ role: t.role, text: t.text })),
         focusedMessageId: params.focusedMessageId,
       }),
@@ -62,6 +76,35 @@ export async function askAssistant(params: {
     };
   } catch {
     // Immediate local safety-net response so UI never hangs loading
+    const offerMatch = answerCashbackOfferVoiceQuery({
+      question: params.question,
+      language: params.language,
+      offers: params.paymentOffers ?? [],
+    });
+    if (offerMatch.matched) {
+      return {
+        answer: offerMatch.answer,
+        needsClarification: false,
+        referencedMessageIds: offerMatch.referencedMessageIds,
+        safetyNote: offerMatch.safetyNote,
+      };
+    }
+
+    const financeMatch = answerFinanceVoiceQuery({
+      question: params.question,
+      language: params.language,
+      autoPayMandates: params.autoPayMandates ?? [],
+      mobileRecharges: params.mobileRecharges ?? [],
+    });
+    if (financeMatch.matched) {
+      return {
+        answer: financeMatch.answer,
+        needsClarification: false,
+        referencedMessageIds: financeMatch.referencedMessageIds,
+        safetyNote: financeMatch.safetyNote,
+      };
+    }
+
     const q = params.question.toLowerCase();
     const isEn = params.language === 'en';
     if (

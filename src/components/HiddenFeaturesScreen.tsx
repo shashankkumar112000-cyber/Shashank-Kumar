@@ -2,6 +2,7 @@ import React from 'react';
 import {
   AlertCircle,
   Bell,
+  Bookmark,
   BookmarkCheck,
   CalendarClock,
   Eye,
@@ -11,6 +12,7 @@ import {
   MessageSquareText,
   Newspaper,
   Plus,
+  ShieldAlert,
   Sparkles,
   Tag,
   Users,
@@ -99,6 +101,20 @@ export const HiddenFeaturesScreen: React.FC<HiddenFeaturesScreenProps> = ({
       title: 'OfferBox',
       description: 'Discover discounts, coupons and deals from subscribed stores.',
       icon: <Tag className="w-6 h-6 text-rose-700" />,
+      iconBgClass: 'bg-rose-50 border-rose-200',
+    },
+    saved_messages: {
+      id: 'saved_messages',
+      title: 'Saved Messages',
+      description: 'Your important messages, always within reach.',
+      icon: <Bookmark className="w-6 h-6 text-amber-700" />,
+      iconBgClass: 'bg-amber-50 border-amber-200',
+    },
+    spam_messages: {
+      id: 'spam_messages',
+      title: 'Spam Messages',
+      description: 'Unwanted and suspicious messages collected in one place.',
+      icon: <ShieldAlert className="w-6 h-6 text-rose-700" />,
       iconBgClass: 'bg-rose-50 border-rose-200',
     },
     message_watch: {

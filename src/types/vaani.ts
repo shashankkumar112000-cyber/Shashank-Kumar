@@ -89,6 +89,8 @@ export interface ConversationSession {
 export type ScreenName =
   | 'home'
   | 'messages'
+  | 'saved-messages'
+  | 'spam-messages'
   | 'message-detail'
   | 'updates'
   | 'deadlines'
@@ -104,7 +106,8 @@ export type ScreenName =
   | 'newsletter-detail'
   | 'offerbox'
   | 'offerbox-detail'
-  | 'hidden-features';
+  | 'hidden-features'
+  | 'sponsored-store';
 
 export interface NavEntry {
   screen: ScreenName;
@@ -113,12 +116,18 @@ export interface NavEntry {
   trackerId?: string;
   newsletterId?: string;
   offerId?: string;
+  moneyTab?: MoneyTabFilter;
+  sponsoredBrandId?: string;
 }
 
 export type GmailConnectionMode = 'disconnected' | 'demo_simulated' | 'oauth_live';
 export type SmsConnectionMode = 'disconnected' | 'demo_simulated';
 
-export type ConnectedGmailAccountStatus = 'connected' | 'session_expired' | 'error';
+export type ConnectedGmailAccountStatus =
+  | 'connected'
+  | 'session_expired'
+  | 'revoked'
+  | 'error';
 
 export interface ConnectedGmailAccount {
   id: string;
@@ -126,6 +135,9 @@ export interface ConnectedGmailAccount {
   displayName?: string;
   slotName: string;
   status: ConnectedGmailAccountStatus;
+  permissionStatus?: 'granted' | 'revoked' | 'expired';
+  hasRefreshToken?: boolean;
+  scopes?: string[];
   isLoading: boolean;
   error: string | null;
   emailCount: number;
@@ -133,6 +145,55 @@ export interface ConnectedGmailAccount {
   lastSyncedAtIso?: string;
   lastSyncedLabel?: string;
   connectedAtIso: string;
+}
+
+export interface VerifiedMobileInfo {
+  verified: boolean;
+  countryCode: string;
+  nationalNumber: string;
+  e164Phone: string;
+  maskedPhone: string;
+  verifiedAtIso?: string;
+}
+
+export interface AuthConfigStatus {
+  googleOAuthConfigured: boolean;
+  smsOtpConfigured: boolean;
+  smsProvider: 'twilio_verify' | 'twilio_sms' | 'msg91' | 'none';
+  redirectUri: string;
+  sessionPolicy: {
+    maxAgeDays: number;
+    idleTimeoutDays: number;
+    slidingRenewal: boolean;
+  };
+}
+
+export interface VaaniSessionInfo {
+  authenticated: boolean;
+  sessionExpired: boolean;
+  user: {
+    id: string;
+    email: string;
+    displayName?: string;
+  } | null;
+  session: {
+    rememberMe: boolean;
+    createdAtIso: string;
+    lastActiveAtIso: string;
+    expiresAtIso: string;
+  } | null;
+  csrfToken: string | null;
+  gmailAccounts: ConnectedGmailAccount[];
+  mobileVerification: VerifiedMobileInfo | null;
+}
+
+export interface MobileOtpSendResult {
+  challengeId: string;
+  maskedPhone: string;
+  e164Phone: string;
+  expiresInSeconds: number;
+  resendCooldownSeconds: number;
+  maxAttempts: number;
 }
 
 export type VoiceModalPhase =
@@ -145,6 +206,154 @@ export type VoiceModalPhase =
 export type SpendingCategory = 'Food' | 'Shopping' | 'Travel' | 'Bills' | 'Transfers';
 
 export type MoneyPeriodFilter = 'week' | 'month' | 'six_months' | 'year' | 'custom';
+
+export type MoneyTabFilter = MoneyPeriodFilter | 'autopay' | 'recharge' | 'cashback_offers';
+
+export type PaymentOfferPlatform =
+  | 'Paytm'
+  | 'PhonePe'
+  | 'Google Pay'
+  | 'Amazon Pay'
+  | 'BHIM'
+  | 'CRED'
+  | 'MobiKwik'
+  | 'Other Payment App';
+
+export type PaymentOfferType = 'cashback' | 'discount' | 'reward';
+
+export type PaymentOfferStatus = 'active' | 'expiring_soon' | 'expired' | 'unknown_expiry';
+
+export interface PaymentOfferRecord {
+  id: string;
+  paymentPlatform: PaymentOfferPlatform;
+  merchantName: string | null;
+  offerType: PaymentOfferType;
+  offerTypeLabel: string;
+  applicableActivity: string;
+  cashbackAmount: number | null;
+  discountAmount: number | null;
+  rewardLabel: string | null;
+  minimumTransactionAmount: number | null;
+  maximumCashbackLimit: number | null;
+  offerDescription: string;
+  expiryDate: string | null;
+  termsAndConditions: string | null;
+  offerLink: string | null;
+  offerStatus: PaymentOfferStatus;
+  sourceMessageId?: string;
+  sourcePlatform: FinanceSourceChannel;
+  sourceFingerprint: string;
+  rawText: string;
+  isDemo: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AutoPayPaymentStatus =
+  | 'activated'
+  | 'upcoming'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type AutoPayMandateStatus = 'active' | 'paused' | 'cancelled' | 'expired';
+
+export type FinanceSourceChannel =
+  | 'Demo SMS'
+  | 'Demo Email'
+  | 'Gmail'
+  | 'Notification'
+  | 'Manual';
+
+export interface AutoPayMandate {
+  id: string;
+  serviceName: string;
+  amount: number | null;
+  mandateLimit: number | null;
+  activationDate: string | null;
+  nextPaymentDate: string | null;
+  lastPaymentDate: string | null;
+  paymentFrequency: string | null;
+  paymentStatus: AutoPayPaymentStatus;
+  mandateStatus: AutoPayMandateStatus;
+  paymentMethod: string | null;
+  sourceMessageId?: string;
+  relatedMessageIds?: string[];
+  sourceFingerprint: string;
+  sourceChannel: FinanceSourceChannel;
+  rawText: string;
+  isDemo: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MobileRechargeRecord {
+  id: string;
+  operator: string;
+  amount: number | null;
+  rechargeDate: string | null;
+  validityDays: number | null;
+  expiryDate: string | null;
+  dataAllowance: string | null;
+  callingBenefits: string | null;
+  planDetails: string | null;
+  mobileNumberMasked: string | null;
+  sourceMessageId?: string;
+  relatedMessageIds?: string[];
+  sourceFingerprint: string;
+  sourceChannel: FinanceSourceChannel;
+  rawText: string;
+  isDemo: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type AutoPayReminderPreset = '2' | '3' | '5' | '7' | 'custom';
+
+export interface AutoPayNotificationSettings {
+  preset: AutoPayReminderPreset;
+  daysBefore: number;
+}
+
+export interface FinanceReminderRecord {
+  id: string;
+  reminderType: 'autopay' | 'recharge';
+  relatedRecordId: string;
+  title: string;
+  serviceOrOperator: string;
+  amount: number | null;
+  mandateLimit?: number | null;
+  targetDate: string;
+  reminderDate: string;
+  daysBefore: number;
+  daysRemaining: number;
+  paymentFrequency?: string | null;
+  validityDays?: number | null;
+  mobileNumberMasked?: string | null;
+  notificationStatus: 'active' | 'dismissed' | 'resolved';
+  dismissKey: string;
+  dismissedAt: string | null;
+  sourceMessageId?: string;
+  relatedMessageIds?: string[];
+}
+
+export type MessageHomeVisibilityFilter = 'all' | 'visible' | 'hidden';
+
+export interface MessageHomeVisibilityState {
+  status: 'visible' | 'hidden' | 'unpinned';
+  isPrimaryNotificationMessage: boolean;
+  label?: string;
+}
+
+export interface IngestedFinanceMessage {
+  id: string;
+  rawText: string;
+  sender: string;
+  dateIso: string;
+  channel: FinanceSourceChannel;
+  sourceMessageId?: string;
+  createdAt: string;
+}
 
 export interface PaymentTransaction {
   id: string;
@@ -297,6 +506,22 @@ export interface NewsletterItem {
   sourceAccountEmail?: string;
 }
 
+export interface NewsletterSummarySection {
+  heading?: string;
+  content: string;
+}
+
+export interface NewsletterSummaryResult {
+  newsletterId: string;
+  language: LanguageCode;
+  contentHash: string;
+  headline: string;
+  sections: NewsletterSummarySection[];
+  summaryText: string;
+  estimatedListenSeconds: number;
+  generatedAtIso: string;
+}
+
 export type OfferCategory =
   | 'Fashion & Clothing'
   | 'E-commerce'
@@ -349,10 +574,69 @@ export type BuiltInHomeFeatureId =
   | 'custom_space'
   | 'newsletter_reader'
   | 'offerbox'
+  | 'saved_messages'
+  | 'spam_messages'
   | 'message_watch'
   | 'family_connect';
 
 export type HomeFeatureId = BuiltInHomeFeatureId | `custom:${string}`;
+
+export type SponsoredStoreCategory =
+  | 'All'
+  | 'Winter Collection'
+  | "Men's Clothing"
+  | "Women's Clothing"
+  | 'Kidswear'
+  | 'Winter Jackets'
+  | 'Sweaters and Hoodies'
+  | 'Footwear'
+  | 'Seasonal Fashion'
+  | 'New Arrivals';
+
+export interface SponsoredLocalProduct {
+  id: string;
+  name: string;
+  primaryCategory: Exclude<SponsoredStoreCategory, 'All'>;
+  categories: Array<Exclude<SponsoredStoreCategory, 'All'>>;
+  originalPriceInr: number;
+  discountedPriceInr: number;
+  discountPercent: number;
+  imageUrl?: string;
+  swatchColor: string;
+  accentColor: string;
+  sizes: string[];
+  fabricNote: string;
+  shortDescription: string;
+  isNewArrival?: boolean;
+  isSampleDemo: true;
+}
+
+export interface SponsoredLocalBusiness {
+  id: string;
+  brandName: string;
+  cityLabel: string;
+  fullLocation: string;
+  sponsoredTag: string;
+  bannerTitle: string;
+  offerHeadline: string;
+  shortDescription: string;
+  ctaLabel: string;
+  bannerImageUrl: string;
+  introParagraph: string;
+  demoDisclaimer: string;
+  demoContactPhone: string;
+  demoContactEmail: string;
+  demoStoreHours: string;
+  offerDetail: {
+    saleTitle: string;
+    discountSummary: string;
+    validityLabel: string;
+    terms: string[];
+  };
+  categories: SponsoredStoreCategory[];
+  products: SponsoredLocalProduct[];
+  isSampleDemo: true;
+}
 
 export type PaymentAppId = 'gpay' | 'phonepe' | 'paytm' | 'other';
 
