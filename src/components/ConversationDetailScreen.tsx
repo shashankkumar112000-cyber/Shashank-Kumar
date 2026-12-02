@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Mic, Send, Volume2 } from 'lucide-react';
 import type {
   AutoPayMandate,
@@ -14,7 +14,7 @@ import type {
   VaaniMessage,
 } from '../types/vaani';
 import { askAssistant, type AssistantResponse } from '../services/assistantClient';
-import { speakText } from '../services/voiceService';
+import { speakText, stopSpeaking } from '../services/voiceService';
 
 interface ConversationDetailScreenProps {
   conversation: ConversationSession;
@@ -57,6 +57,12 @@ export const ConversationDetailScreen: React.FC<ConversationDetailScreenProps> =
 }) => {
   const [followUp, setFollowUp] = useState('');
   const [sending, setSending] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
 
   const handleSendFollowUp = async (e: React.FormEvent) => {
     e.preventDefault();

@@ -9,8 +9,14 @@ import type {
   VaaniMessage,
 } from '../types/vaani';
 import { DEMO_PAYMENT_SMS } from '../data/demoData';
+import { getLocalTodayIso } from './autopayRechargeParser';
 
 const REFERENCE_TODAY_ISO = '2026-11-22';
+
+function getOffsetLocalIso(daysAgo: number, baseDate: Date = new Date()): string {
+  const dt = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() - daysAgo);
+  return getLocalTodayIso(dt);
+}
 
 function formatInr(amount: number): string {
   return `₹${Math.round(amount).toLocaleString('en-IN')}`;
@@ -25,9 +31,14 @@ function toTitleCase(input: string): string {
     .join(' ');
 }
 
-function inferDateIsoFromLabel(dateLabel: string): string {
-  if (dateLabel.toLowerCase().includes('today')) return '2026-11-19';
-  if (dateLabel.toLowerCase().includes('yesterday')) return '2026-11-18';
+function inferDateIsoFromLabel(dateLabel: string, isDemo: boolean): string {
+  const lower = dateLabel.toLowerCase();
+  if (lower.includes('today')) {
+    return isDemo ? '2026-11-19' : getLocalTodayIso();
+  }
+  if (lower.includes('yesterday')) {
+    return isDemo ? '2026-11-18' : getOffsetLocalIso(1);
+  }
   const match = dateLabel.match(/(\d{1,2})\s+([A-Za-z]{3})\s+(\d{4})/);
   if (match) {
     const day = match[1].padStart(2, '0');
@@ -48,7 +59,7 @@ function inferDateIsoFromLabel(dateLabel: string): string {
     const m = months[match[2].toLowerCase()];
     if (m) return `${match[3]}-${m}-${day}`;
   }
-  return REFERENCE_TODAY_ISO;
+  return isDemo ? REFERENCE_TODAY_ISO : getLocalTodayIso();
 }
 
 function classifySpending(text: string): {
@@ -192,7 +203,7 @@ export function extractPaymentTransactions(
       sourceMessageId: msg.id,
       rawText: `${msg.title}. ${msg.originalText}`,
       sender: msg.sender,
-      dateIso: inferDateIsoFromLabel(msg.dateLabel),
+      dateIso: inferDateIsoFromLabel(msg.dateLabel, msg.isDemo),
       dateLabel: msg.dateLabel,
       channel: msg.channel,
       isDemo: msg.isDemo,
@@ -224,20 +235,25 @@ export function filterTransactionsByPeriod(
   customStart: string,
   customEnd: string
 ): PaymentTransaction[] {
-  let start = '2026-11-01';
-  let end = REFERENCE_TODAY_ISO;
+  const todayIso = getLocalTodayIso();
+  const effectiveEnd = todayIso > REFERENCE_TODAY_ISO ? todayIso : REFERENCE_TODAY_ISO;
+  const hasLiveTx = transactions.some((t) => !t.isDemo);
+  const hasDemoOnly = transactions.length > 0 && transactions.every((t) => t.isDemo);
+
+  let start = hasDemoOnly ? '2026-11-01' : getOffsetLocalIso(31);
+  let end = effectiveEnd;
 
   if (period === 'week') {
-    start = '2026-11-16';
+    start = hasDemoOnly && !hasLiveTx ? '2026-11-16' : getOffsetLocalIso(6);
   } else if (period === 'month') {
-    start = '2026-11-01';
+    start = hasDemoOnly && !hasLiveTx ? '2026-11-01' : getOffsetLocalIso(31);
   } else if (period === 'six_months') {
-    start = '2026-05-23';
+    start = hasDemoOnly && !hasLiveTx ? '2026-05-23' : getOffsetLocalIso(183);
   } else if (period === 'year') {
-    start = '2025-11-23';
+    start = hasDemoOnly && !hasLiveTx ? '2025-11-23' : getOffsetLocalIso(365);
   } else if (period === 'custom') {
-    start = customStart || '2026-11-01';
-    end = customEnd || REFERENCE_TODAY_ISO;
+    start = customStart || (hasDemoOnly ? '2026-11-01' : getOffsetLocalIso(31));
+    end = customEnd || effectiveEnd;
   }
 
   return transactions.filter((t) => t.dateIso >= start && t.dateIso <= end);

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CalendarClock,
@@ -204,6 +204,25 @@ export const CashbackOffersDashboard: React.FC<CashbackOffersDashboardProps> = (
   const [scanning, setScanning] = useState(false);
 
   const todayIso = getLocalTodayIso();
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!selectedOffer) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        stopSpeaking();
+        setSpeakingOfferId(null);
+        setSelectedOffer(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [selectedOffer]);
 
   const stats = useMemo(() => {
     let activeCount = 0;

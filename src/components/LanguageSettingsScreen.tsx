@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { Check, Minus, Plus, Volume2 } from 'lucide-react';
 import type { LanguageCode } from '../types/vaani';
 import { SUPPORTED_LANGUAGES } from '../data/demoData';
@@ -9,6 +9,7 @@ import {
   formatSpeechRate,
   normalizeSpeechRate,
   speakText,
+  stopSpeaking,
 } from '../services/voiceService';
 
 interface LanguageSettingsScreenProps {
@@ -28,6 +29,12 @@ export const LanguageSettingsScreen: React.FC<LanguageSettingsScreenProps> = ({
   onChangeSpeechRate,
   onToggleAutoSpeak,
 }) => {
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
   const formattedSpeed = formatSpeechRate(speechRate);
   const canDecrease = speechRate > MIN_SPEECH_RATE;
   const canIncrease = speechRate < MAX_SPEECH_RATE;

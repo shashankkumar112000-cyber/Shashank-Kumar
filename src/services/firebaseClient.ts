@@ -1,12 +1,33 @@
 import { initializeApp, getApps, type FirebaseApp } from 'firebase/app';
 import { getAuth, type Auth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 export const app: FirebaseApp =
   getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
 
-export const db: Firestore = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function createFirestoreClient(firebaseApp: FirebaseApp): Firestore {
+  if (typeof window !== 'undefined') {
+    try {
+      return initializeFirestore(
+        firebaseApp,
+        { experimentalForceLongPolling: true },
+        firebaseConfig.firestoreDatabaseId
+      );
+    } catch {
+      return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+    }
+  }
+  return getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
+}
+
+export const db: Firestore = createFirestoreClient(app);
 export const auth: Auth = getAuth(app);
 
 export enum OperationType {
@@ -62,6 +83,9 @@ export function handleFirestoreError(
 }
 
 async function testConnection(): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {

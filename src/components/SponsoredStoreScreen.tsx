@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
@@ -31,6 +31,15 @@ export const SponsoredStoreScreen: React.FC<SponsoredStoreScreenProps> = ({
   const [activeProduct, setActiveProduct] = useState<SponsoredLocalProduct | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [bannerFailed, setBannerFailed] = useState(false);
+
+  useEffect(() => {
+    if (!activeProduct) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setActiveProduct(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [activeProduct]);
 
   const displayName = `${business.brandName} – ${business.cityLabel.split(',')[0].trim()}`;
 
@@ -314,7 +323,7 @@ export const SponsoredStoreScreen: React.FC<SponsoredStoreScreenProps> = ({
                 type="button"
                 onClick={() => setActiveProduct(null)}
                 aria-label="Close product details"
-                className="absolute top-3 right-3 w-10 h-10 rounded-full bg-white/95 hover:bg-white text-slate-900 shadow flex items-center justify-center"
+                className="absolute top-3 right-3 min-w-[44px] min-h-[44px] rounded-full bg-white/95 hover:bg-white text-slate-900 shadow flex items-center justify-center"
               >
                 <X className="w-5 h-5" />
               </button>

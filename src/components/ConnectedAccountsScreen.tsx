@@ -223,6 +223,18 @@ export const ConnectedAccountsScreen: React.FC<ConnectedAccountsScreenProps> = (
     }
   };
 
+  useEffect(() => {
+    if (!confirmDisconnectAccount && !confirmDisconnectMobile) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setConfirmDisconnectAccount(null);
+        setConfirmDisconnectMobile(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmDisconnectAccount, confirmDisconnectMobile]);
+
   return (
     <div className="space-y-5">
       {/* Privacy Guarantee Banner */}

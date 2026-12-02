@@ -161,6 +161,19 @@ export const GmailScreen: React.FC<GmailScreenProps> = ({
     }
   }, [gmailMode, audio]);
 
+  useEffect(() => {
+    if (!confirmDeleteEmail) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deletingEmail) {
+        setConfirmDeleteEmail(null);
+        setDeleteModalError(null);
+        setInsufficientScopeAccountId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmDeleteEmail, deletingEmail]);
+
   const accountScopedEmails = useMemo(() => {
     const sorted = [...emails].sort((a, b) => b.receivedAtMs - a.receivedAtMs);
     if (selectedAccountFilter === 'all') return sorted;
@@ -763,7 +776,7 @@ export const GmailScreen: React.FC<GmailScreenProps> = ({
               <button
                 type="button"
                 onClick={audio.stop}
-                className="min-h-[36px] px-3 py-1 rounded-xl bg-white hover:bg-rose-50 border border-slate-300 text-slate-800 text-xs font-bold inline-flex items-center gap-1"
+                className="min-h-[44px] px-3.5 py-1.5 rounded-xl bg-white hover:bg-rose-50 border border-slate-300 text-slate-800 text-xs font-bold inline-flex items-center gap-1"
               >
                 <Square className="w-3.5 h-3.5" />
                 <span>Stop</span>

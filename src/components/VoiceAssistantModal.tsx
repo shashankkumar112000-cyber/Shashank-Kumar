@@ -320,6 +320,20 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, initialMode, initialQuestion]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        stopTimerAndMic();
+        stopSpeaking();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, onClose]);
+
   if (!isOpen) return null;
 
   const formatTimer = (sec: number) => {

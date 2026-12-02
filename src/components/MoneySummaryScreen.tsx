@@ -40,6 +40,7 @@ import {
   summarizeTransactions,
 } from '../services/moneyParser';
 import { speakText, stopSpeaking } from '../services/voiceService';
+import { getLocalTodayIso } from '../services/autopayRechargeParser';
 import type { AndroidNotificationRuntimeStatus } from '../services/androidNotificationBridge';
 import { SmartExpenseTrackerSection } from './SmartExpenseTrackerSection';
 import { PaymentNotificationsModal } from './PaymentNotificationsModal';
@@ -138,7 +139,7 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<MoneyTabFilter>(initialTab ?? 'month');
   const [customStart, setCustomStart] = useState('2026-11-01');
-  const [customEnd, setCustomEnd] = useState('2026-11-22');
+  const [customEnd, setCustomEnd] = useState(() => getLocalTodayIso());
   const [selectedCategory, setSelectedCategory] = useState<'All' | SpendingCategory>('All');
   const [directionFilter, setDirectionFilter] = useState<'all' | 'received' | 'spent'>('all');
   const [expandedTxId, setExpandedTxId] = useState<string | null>(null);
@@ -150,6 +151,12 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
       setActiveTab(initialTab);
     }
   }, [initialTab]);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
 
   const period: MoneyPeriodFilter =
     activeTab === 'autopay' ||
@@ -693,6 +700,7 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
         <div className="flex flex-wrap items-center justify-between gap-2 px-1">
           <h3 className="text-lg font-extrabold text-slate-900">
             Transaction Details ({displayedTransactions.length})
+            {selectedCategory !== 'All' ? ` · ${selectedCategory}` : ''}
           </h3>
           {(directionFilter !== 'all' || selectedCategory !== 'All') && (
             <button
@@ -772,7 +780,7 @@ export const MoneySummaryScreen: React.FC<MoneySummaryScreenProps> = ({
                     <button
                       type="button"
                       onClick={() => speakText(spokenLine, language, speechRate)}
-                      className="min-h-[40px] min-w-[40px] px-2.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 inline-flex items-center justify-center"
+                      className="min-h-[44px] min-w-[44px] px-2.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-800 inline-flex items-center justify-center"
                       aria-label={`Hear transaction with ${tx.counterparty}`}
                     >
                       <Volume2 className="w-4 h-4" />

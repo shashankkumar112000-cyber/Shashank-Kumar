@@ -140,7 +140,7 @@ export const PinnedHomeMessageCard: React.FC<PinnedHomeMessageCardProps> = ({
         }}
         aria-label="Dismiss message from homepage"
         title="Dismiss from homepage"
-        className="absolute top-2.5 right-2.5 z-10 w-9 h-9 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
+        className="absolute top-2 right-2 z-10 min-w-[44px] min-h-[44px] rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
       >
         <X className="w-4 h-4" />
       </button>
@@ -149,7 +149,7 @@ export const PinnedHomeMessageCard: React.FC<PinnedHomeMessageCardProps> = ({
       <button
         type="button"
         onClick={() => onOpenMessage(message.id)}
-        className="w-full p-4 sm:px-5 sm:py-4 pr-12 text-left flex items-start gap-3.5 sm:gap-4 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
+        className="w-full p-4 sm:px-5 sm:py-4 pr-14 text-left flex items-start gap-3.5 sm:gap-4 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
       >
         {/* Left side: Railway Logo or Message Category Icon */}
         {railway ? (

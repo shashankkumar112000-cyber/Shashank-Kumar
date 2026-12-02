@@ -122,6 +122,137 @@ function getGeminiTtsClient(apiKey: string): GoogleGenAI {
   return cachedGeminiTtsClient;
 }
 
+const ALLOWED_LANGUAGES: Record<string, string> = {
+  hinglish: 'Hinglish (Hindi + English)',
+  hi: 'Hindi',
+  en: 'English',
+  mr: 'Marathi',
+  ta: 'Tamil',
+  te: 'Telugu',
+  bn: 'Bengali',
+  gu: 'Gujarati',
+  kn: 'Kannada',
+  pa: 'Punjabi',
+  ml: 'Malayalam',
+};
+
+function resolveAllowedLanguage(code?: unknown, requestedName?: unknown): { code: string; name: string } {
+  const rawCode = typeof code === 'string' ? code.trim().toLowerCase() : '';
+  if (rawCode && ALLOWED_LANGUAGES[rawCode]) {
+    return { code: rawCode, name: ALLOWED_LANGUAGES[rawCode] };
+  }
+  const rawName = typeof requestedName === 'string' ? requestedName.trim().toLowerCase() : '';
+  for (const [k, label] of Object.entries(ALLOWED_LANGUAGES)) {
+    if (label.toLowerCase() === rawName || k === rawName) {
+      return { code: k, name: label };
+    }
+  }
+  return { code: 'hinglish', name: ALLOWED_LANGUAGES.hinglish };
+}
+
+class BoundedLruCache<V> {
+  private map = new Map<string, { value: V; expiresAt: number }>();
+  private maxSize: number;
+  private ttlMs: number;
+
+  constructor(maxSize: number, ttlMs: number) {
+    this.maxSize = maxSize;
+    this.ttlMs = ttlMs;
+  }
+
+  get(key: string): V | null {
+    const entry = this.map.get(key);
+    if (!entry) return null;
+    if (Date.now() > entry.expiresAt) {
+      this.map.delete(key);
+      return null;
+    }
+    this.map.delete(key);
+    this.map.set(key, entry);
+    return entry.value;
+  }
+
+  set(key: string, value: V): void {
+    if (this.map.has(key)) {
+      this.map.delete(key);
+    } else if (this.map.size >= this.maxSize) {
+      const oldestKey = this.map.keys().next().value;
+      if (oldestKey !== undefined) this.map.delete(oldestKey);
+    }
+    this.map.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+  }
+}
+
+const aiTranslateCache = new BoundedLruCache<{ translatedSections: string[]; fallbackUsed: boolean }>(100, 30 * 60 * 1000);
+const aiTranslateInflight = new Map<string, Promise<{ translatedSections: string[]; fallbackUsed: boolean }>>();
+
+const aiSummaryCache = new BoundedLruCache<{ headline: string; sections: Array<{ heading?: string; content: string }> }>(80, 30 * 60 * 1000);
+const aiSummaryInflight = new Map<string, Promise<{ headline: string; sections: Array<{ heading?: string; content: string }> }>>();
+
+const aiExplainCache = new BoundedLruCache<string>(120, 30 * 60 * 1000);
+
+const ttsResponseCache = new BoundedLruCache<{ audioBase64: string; mimeType: string }>(60, 20 * 60 * 1000);
+const ttsInflightRequests = new Map<string, Promise<{ audioBase64: string; mimeType: string }>>();
+
+const aiRateLimitBuckets = new Map<string, { count: number; resetAt: number }>();
+
+function enforceAiRateLimit(
+  req: Request,
+  res: Response,
+  bucketName: string,
+  maxPerWindow: number,
+  windowMs = 60_000
+): boolean {
+  const clientIp = (req.ip || 'unknown').slice(0, 64);
+  const key = `${bucketName}:${clientIp}`;
+  const now = Date.now();
+
+  if (aiRateLimitBuckets.size > 2000) {
+    for (const [k, v] of aiRateLimitBuckets.entries()) {
+      if (now >= v.resetAt) aiRateLimitBuckets.delete(k);
+    }
+  }
+
+  const entry = aiRateLimitBuckets.get(key);
+  if (!entry || now >= entry.resetAt) {
+    aiRateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+    return true;
+  }
+  if (entry.count >= maxPerWindow) {
+    const retryAfter = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+    res.status(429).json({
+      code: 'RATE_LIMITED',
+      retryAfterSeconds: retryAfter,
+      error: `Too many requests right now. Please wait ${retryAfter}s and try again.`,
+    });
+    return false;
+  }
+  entry.count += 1;
+  return true;
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs = 20000, label = 'AI request'): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_resolve, reject) => {
+        timer = setTimeout(() => {
+          const err = new Error(`${label} timed out after ${Math.round(timeoutMs / 1000)}s.`) as Error & { status?: number };
+          err.status = 504;
+          reject(err);
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
+}
+
+function hashShortKey(input: string): string {
+  return createHash('sha256').update(input, 'utf8').digest('hex').slice(0, 24);
+}
+
 const GMAIL_CACHE_TTL_MS = 5 * 60 * 1000;
 const GMAIL_CACHE_MAX_ENTRIES = 120;
 const gmailMessageCache = new Map<string, { expiresAt: number; data: unknown }>();
@@ -316,15 +447,15 @@ function deterministicFallbackAnswer(
 
   // OTP / PIN safety check
   if (q.includes('otp') || q.includes('pin') || q.includes('password') || q.includes('cvv')) {
-    const lpg = messages.find((m) => m.hasSensitiveOtpOrPin);
+    const sensitiveMsg = messages.find((m) => m.hasSensitiveOtpOrPin);
     return {
       answer: isEn
-        ? 'Safety reminder: Never share any OTP, bank PIN, or delivery code over a phone call. If you are asking about your Indane gas cylinder delivery code, you can open that message directly and tap "Show Code" only when the delivery person is at your door.'
+        ? 'Safety reminder: Never share any OTP, bank PIN, or delivery code over a phone call. If you need a delivery or verification code from your inbox, open that message directly and tap "Show Code" only when needed.'
         : isHi
-          ? 'सुरक्षा सलाह: कभी भी फोन कॉल पर किसी को OTP, बैंक पिन या कोड न बताएं। यदि आप गैस सिलेंडर के डिलीवरी कोड के बारे में पूछ रहे हैं, तो कृपया संदेश खोलकर केवल सिलेंडर लेते समय ही कोड देखें।'
-          : 'Suraksha salah: Kisi ko bhi phone call par OTP, bank PIN ya password mat batayein. Agar aapko Indane gas delivery code dekhna hai, toh message kholkar "Show Code" dabayein aur sirf cylinder milne par hi dikhayein.',
+          ? 'सुरक्षा सलाह: कभी भी फोन कॉल पर किसी को OTP, बैंक पिन या कोड न बताएं। यदि आपको किसी संदेश का कोड देखना है, तो सीधे उस संदेश को खोलकर "Show Code" दबाएं।'
+          : 'Suraksha salah: Kisi ko bhi phone call par OTP, bank PIN ya password mat batayein. Agar aapko kisi message ka delivery code dekhna hai, toh message kholkar "Show Code" dabayein.',
       needsClarification: false,
-      referencedMessageIds: lpg ? [lpg.id] : [],
+      referencedMessageIds: sensitiveMsg ? [sensitiveMsg.id] : [],
       safetyNote: 'VaaniSetu never reads OTPs aloud automatically to protect your security.',
     };
   }
@@ -428,69 +559,121 @@ function deterministicFallbackAnswer(
     }
   }
 
-  // Who sent me money / received this year / month
+  // Who sent me money / received
   if (
     (q.includes('kisne') || q.includes('who') || q.includes('kahan se') || q.includes('किसने')) &&
     (q.includes('paise') || q.includes('paisa') || q.includes('bheje') || q.includes('sent') || q.includes('received') || q.includes('पैसे') || q.includes('भेजे'))
   ) {
     const received = transactions.filter((t) => t.direction === 'received');
     const totalRecv = received.reduce((sum, t) => sum + t.amount, 0);
-    const amit = received.find((t) => t.counterparty.toLowerCase().includes('amit'));
-    const refIds = received.map((r) => r.sourceMessageId).filter((id): id is string => Boolean(id));
+    const refIds = received.map((r) => r.sourceMessageId).filter((id): id is string => Boolean(id)).slice(0, 6);
+
+    if (received.length === 0) {
+      return {
+        answer: isEn
+          ? 'No incoming payment credits were found in your currently connected messages or SMS records.'
+          : isHi
+            ? 'आपके जुड़े हुए संदेशों में अभी तक पैसे आने का कोई रिकॉर्ड नहीं मिला है।'
+            : 'Aapke jude hue messages mein abhi paise aane ka koi record nahi mila hai.',
+        needsClarification: false,
+        referencedMessageIds: [],
+        safetyNote: '',
+      };
+    }
+
+    const topCredits = received
+      .slice(0, 3)
+      .map((t) => `${t.counterparty} (₹${Math.round(t.amount).toLocaleString('en-IN')}, ${t.dateLabel})`)
+      .join(', ');
+
     if (isEn) {
       return {
-        answer: `This year you received ₹${Math.round(totalRecv).toLocaleString('en-IN')} across ${received.length} credits: ${amit ? `₹${amit.amount.toLocaleString('en-IN')} from Amit Verma (household support), ` : ''}monthly Pension/DBT transfers from SBI (₹12,500 each in Feb, Aug, Nov), and ₹2,000 PM-KISAN installment in Oct.`,
+        answer: `You received ₹${Math.round(totalRecv).toLocaleString('en-IN')} across ${received.length} credit${received.length === 1 ? '' : 's'}, including: ${topCredits}.`,
         needsClarification: false,
         referencedMessageIds: refIds,
-        safetyNote: 'Figures summarized from your connected SMS and banking notifications.',
+        safetyNote: 'Figures summarized from your connected messages and payment alerts.',
       };
     }
     if (isHi) {
       return {
-        answer: `इस साल आपको कुल ₹${Math.round(totalRecv).toLocaleString('en-IN')} (${received.length} बार) मिले हैं: ${amit ? `Amit Verma ने ₹${amit.amount.toLocaleString('en-IN')} भेजे, ` : ''}फरवरी, अगस्त और नवंबर में ₹12,500-₹12,500 पेंशन/DBT आए, और अक्टूबर में ₹2,000 PM-KISAN की किस्त आई।`,
+        answer: `आपको कुल ${received.length} बार में ₹${Math.round(totalRecv).toLocaleString('en-IN')} मिले हैं, जिनमें शामिल हैं: ${topCredits}।`,
         needsClarification: false,
         referencedMessageIds: refIds,
         safetyNote: 'यह जानकारी आपके जुड़े संदेशों से ली गई है।',
       };
     }
     return {
-      answer: `Is saal aapko kul ₹${Math.round(totalRecv).toLocaleString('en-IN')} (${received.length} baar) mile hain: ${amit ? `Amit Verma ne ₹${amit.amount.toLocaleString('en-IN')} bheje, ` : ''}Feb, Aug aur Nov mein ₹12,500-₹12,500 Pension/DBT aaye, aur Oct mein ₹2,000 PM-KISAN ki kisht mili.`,
+      answer: `Aapko kul ${received.length} baar mein ₹${Math.round(totalRecv).toLocaleString('en-IN')} mile hain, jismein shaamil hain: ${topCredits}.`,
       needsClarification: false,
       referencedMessageIds: refIds,
       safetyNote: 'Sirf aapke messages aur payment alerts ke sahi aankde dikhaye gaye hain.',
     };
   }
 
-  // Multi-month electricity bills summary
+  // Electricity bills summary
   if (
     (q.includes('electricity') || q.includes('bijli') || q.includes('बिजली')) &&
     (q.includes('summary') || q.includes('mahine') || q.includes('month') || q.includes('kitna') || q.includes('pichhle') || q.includes('पिछले') || q.includes('महीने'))
   ) {
-    const elecMsg = messages.find((m) => m.id === 'msg-elec');
-    const octElec = transactions.find((t) => t.id === 'pay-sms-elec-oct');
-    const paidAmt = octElec?.amount ?? 1920;
-    const dueAmt = 2140;
-    const total = paidAmt + dueAmt;
-    if (isEn) {
+    const elecMsgs = messages.filter((m) =>
+      /electricity|bijli|uppcl|bescom|tata power|discom|power bill/i.test(`${m.title} ${m.sender} ${m.originalText}`)
+    );
+    const elecTxs = transactions.filter((t) =>
+      /electricity|bijli|uppcl|bescom|power/i.test(`${t.counterparty} ${t.purpose}`)
+    );
+    const elecDeadlines = deadlines.filter(
+      (d) => !d.completed && /electricity|bijli|uppcl|bescom|power/i.test(`${d.title} ${d.sourceName}`)
+    );
+    const refIds = Array.from(
+      new Set([
+        ...elecMsgs.map((m) => m.id),
+        ...elecDeadlines.map((d) => d.linkedMessageId),
+        ...elecTxs.map((t) => t.sourceMessageId).filter((id): id is string => Boolean(id)),
+      ])
+    ).slice(0, 4);
+
+    if (elecMsgs.length === 0 && elecTxs.length === 0 && elecDeadlines.length === 0) {
       return {
-        answer: `Your electricity bill summary for the last 3 months (total ₹${total.toLocaleString('en-IN')}): In October (05 Oct 2026), you paid ₹${paidAmt.toLocaleString('en-IN')} to UPPCL. In November, a bill of ₹${dueAmt.toLocaleString('en-IN')} is currently due.`,
+        answer: isEn
+          ? 'No electricity bill alerts or payments are currently present in your connected messages.'
+          : isHi
+            ? 'आपके जुड़े संदेशों में अभी बिजली बिल से जुड़ी कोई जानकारी उपलब्ध नहीं है।'
+            : 'Aapke jude hue messages mein abhi bijli bill ki koi jankari nahi mili hai.',
         needsClarification: false,
-        referencedMessageIds: elecMsg ? [elecMsg.id] : [],
+        referencedMessageIds: [],
         safetyNote: '',
       };
     }
-    if (isHi) {
-      return {
-        answer: `पिछले 3 महीनों के बिजली बिल का कुल हिसाब ₹${total.toLocaleString('en-IN')} है: अक्टूबर में (5 अक्टूबर 2026) आपने UPPCL का ₹${paidAmt.toLocaleString('en-IN')} बिल भरा था, और नवंबर में ₹${dueAmt.toLocaleString('en-IN')} का बिजली बिल बकाया है।`,
-        needsClarification: false,
-        referencedMessageIds: elecMsg ? [elecMsg.id] : [],
-        safetyNote: '',
-      };
+
+    const paidTotal = elecTxs
+      .filter((t) => t.direction === 'spent')
+      .reduce((s, t) => s + t.amount, 0);
+    const partsEn: string[] = [];
+    const partsHi: string[] = [];
+    const partsHinglish: string[] = [];
+    if (paidTotal > 0) {
+      partsEn.push(`recorded electricity payments of ₹${Math.round(paidTotal).toLocaleString('en-IN')}`);
+      partsHi.push(`₹${Math.round(paidTotal).toLocaleString('en-IN')} का बिजली भुगतान दर्ज है`);
+      partsHinglish.push(`₹${Math.round(paidTotal).toLocaleString('en-IN')} ka bijli bill payment darj hai`);
     }
+    if (elecDeadlines.length > 0) {
+      partsEn.push(`pending bill "${elecDeadlines[0].title}" (${elecDeadlines[0].deadlineLabel})`);
+      partsHi.push(`बकाया बिल "${elecDeadlines[0].title}" (${elecDeadlines[0].deadlineLabel}) है`);
+      partsHinglish.push(`abhi "${elecDeadlines[0].title}" due hai (${elecDeadlines[0].deadlineLabel})`);
+    } else if (elecMsgs.length > 0 && paidTotal === 0) {
+      partsEn.push(`latest alert: ${elecMsgs[0].title}`);
+      partsHi.push(`ताज़ा संदेश: ${elecMsgs[0].title}`);
+      partsHinglish.push(`taaza alert: ${elecMsgs[0].title}`);
+    }
+
     return {
-      answer: `Pichhle 3 mahine ke bijli bills ka kul hisaab ₹${total.toLocaleString('en-IN')} hai: October mein (05 Oct 2026) aapne UPPCL ka ₹${paidAmt.toLocaleString('en-IN')} bill bhara tha, aur November mein ₹${dueAmt.toLocaleString('en-IN')} ka bijli bill abhi due hai.`,
+      answer: isEn
+        ? `Your electricity bill details: ${partsEn.join('; ')}.`
+        : isHi
+          ? `आपके बिजली बिल का विवरण: ${partsHi.join(' और ')}।`
+          : `Aapke bijli bill ka hisaab: ${partsHinglish.join(' aur ')}.`,
       needsClarification: false,
-      referencedMessageIds: elecMsg ? [elecMsg.id] : [],
+      referencedMessageIds: refIds,
       safetyNote: '',
     };
   }
@@ -511,31 +694,58 @@ function deterministicFallbackAnswer(
     q.includes('खाते')
   ) {
     const bankMsgs = messages.filter((m) => m.category === 'Banking');
-    const ids = bankMsgs.map((m) => m.id);
+    const refIds = Array.from(
+      new Set([
+        ...bankMsgs.map((m) => m.id),
+        ...transactions.map((t) => t.sourceMessageId).filter((id): id is string => Boolean(id)),
+      ])
+    ).slice(0, 4);
+
+    if (transactions.length === 0 && bankMsgs.length === 0) {
+      return {
+        answer: isEn
+          ? 'No bank or payment messages are currently connected. Enable Demo SMS or connect Gmail in Connected Accounts to check money updates.'
+          : isHi
+            ? 'अभी कोई बैंक या पेमेंट संदेश जुड़ा नहीं है। पैसे की जानकारी देखने के लिए Connected Accounts में Demo SMS या Gmail जोड़ें।'
+            : 'Abhi koi bank ya payment message juda nahi hai. Paise ka hisaab dekhne ke liye Connected Accounts mein Demo SMS ya Gmail connect karein.',
+        needsClarification: false,
+        referencedMessageIds: [],
+        safetyNote: '',
+      };
+    }
+
+    const totalIn = transactions.filter((t) => t.direction === 'received').reduce((s, t) => s + t.amount, 0);
+    const totalOut = transactions.filter((t) => t.direction === 'spent').reduce((s, t) => s + t.amount, 0);
+    let balanceSnippet = '';
+    for (const m of bankMsgs) {
+      const balMatch = m.originalText.match(/(?:avl|available)\s*bal(?:ance)?[^₹\d]*(?:rs\.?|inr|₹)\s*([\d,]+(?:\.\d{1,2})?)/i);
+      if (balMatch?.[1]) {
+        balanceSnippet = balMatch[1];
+        break;
+      }
+    }
+
     if (isEn) {
       return {
-        answer:
-          'Today in your SBI account ending in 4821: Rs. 12,500 was credited at 10:42 AM for your monthly Pension/DBT transfer, and Rs. 1,850 was debited at 1:20 PM via UPI to Ramesh Kirana Store. Your remaining available balance is Rs. 26,600.50.',
+        answer: `From your connected alerts: total credited is ₹${Math.round(totalIn).toLocaleString('en-IN')} and total spent is ₹${Math.round(totalOut).toLocaleString('en-IN')}.${balanceSnippet ? ` Latest available balance shown is ₹${balanceSnippet}.` : ''}`,
         needsClarification: false,
-        referencedMessageIds: ids.slice(0, 2),
+        referencedMessageIds: refIds,
         safetyNote: 'Only exact figures present in your messages are reported. Never share bank OTPs.',
       };
     }
     if (isHi) {
       return {
-        answer:
-          'आज आपके SBI खाते (अंतिम अंक 4821) में दोनों तरह के लेन-देन हुए हैं: सुबह 10:42 बजे ₹12,500 पेंशन/DBT के आए हैं, और दोपहर 1:20 बजे ₹1,850 UPI से रमेश किराना स्टोर को गए हैं। अभी आपके खाते में ₹26,600.50 शेष हैं।',
+        answer: `आपके जुड़े संदेशों के अनुसार कुल ₹${Math.round(totalIn).toLocaleString('en-IN')} आए हैं और ₹${Math.round(totalOut).toLocaleString('en-IN')} खर्च हुए हैं।${balanceSnippet ? ` उपलब्ध शेष राशि ₹${balanceSnippet} है।` : ''}`,
         needsClarification: false,
-        referencedMessageIds: ids.slice(0, 2),
+        referencedMessageIds: refIds,
         safetyNote: 'केवल संदेशों में मौजूद सही राशि बताई गई है।',
       };
     }
     return {
-      answer:
-        'Aaj aapke SBI khate (ending 4821) mein paise aaye bhi hain aur gaye bhi hain: Subah 10:42 baje ₹12,500 pension/DBT ke aaye, aur dopahar 1:20 baje ₹1,850 UPI se Ramesh Kirana Store ko gaye. Ab aapke khate mein ₹26,600.50 bache hain.',
+      answer: `Aapke jude hue messages ke hisaab se kul ₹${Math.round(totalIn).toLocaleString('en-IN')} aaye hain aur ₹${Math.round(totalOut).toLocaleString('en-IN')} kharch hue hain.${balanceSnippet ? ` Khate mein available balance ₹${balanceSnippet} hai.` : ''}`,
       needsClarification: false,
-      referencedMessageIds: ids.slice(0, 2),
-      safetyNote: 'Aapki suraksha ke liye poora account number chhupaya gaya hai.',
+      referencedMessageIds: refIds,
+      safetyNote: 'Sirf aapke messages mein maujood sahi aankde bataye gaye hain.',
     };
   }
 
@@ -553,12 +763,28 @@ function deterministicFallbackAnswer(
     q.includes('तारीख')
   ) {
     const activeDeadlines = deadlines.filter((d) => !d.completed);
-    const dueToday = activeDeadlines.filter((d) => d.dueCategory === 'due_today');
-    const overdue = activeDeadlines.filter((d) => d.dueCategory === 'overdue');
-    const refIds = activeDeadlines.slice(0, 3).map((d) => d.linkedMessageId);
+    const refIds = activeDeadlines.slice(0, 4).map((d) => d.linkedMessageId).filter(Boolean);
+    if (activeDeadlines.length === 0) {
+      return {
+        answer: isEn
+          ? 'You have no pending bills or upcoming deadlines right now.'
+          : isHi
+            ? 'अभी आपकी कोई बकाया अंतिम तारीख या बिल शेष नहीं है।'
+            : 'Abhi aapki koi pending deadline ya bill baaki nahi hai.',
+        needsClarification: false,
+        referencedMessageIds: [],
+        safetyNote: '',
+      };
+    }
+
+    const summaryList = activeDeadlines
+      .slice(0, 3)
+      .map((d) => `${d.title} (${d.deadlineLabel})`)
+      .join(', ');
+
     if (isEn) {
       return {
-        answer: `You have ${activeDeadlines.length} remaining deadlines. Overdue: Water bill Rs. 480 (was due 16 Nov). Due today: Electricity bill Rs. 2,140 (before midnight) and Ration Card e-KYC (before 5:00 PM).`,
+        answer: `You have ${activeDeadlines.length} pending deadline${activeDeadlines.length === 1 ? '' : 's'}: ${summaryList}.`,
         needsClarification: false,
         referencedMessageIds: refIds,
         safetyNote: '',
@@ -566,14 +792,14 @@ function deterministicFallbackAnswer(
     }
     if (isHi) {
       return {
-        answer: `आपकी कुल ${activeDeadlines.length} अंतिम तारीखें बाकी हैं। समय से पीछे: पानी का बिल ₹480 (16 नवंबर को देय था)। आज अंतिम तारीख: बिजली का बिल ₹2,140 (आज रात 12 बजे तक) और राशन कार्ड e-KYC (शाम 5 बजे तक)।`,
+        answer: `आपकी ${activeDeadlines.length} अंतिम तारीखें बाकी हैं: ${summaryList}।`,
         needsClarification: false,
         referencedMessageIds: refIds,
         safetyNote: '',
       };
     }
     return {
-      answer: `Aapke ${overdue.length + dueToday.length} zaroori deadlines dhyan dene wale hain: Paani ka bill ₹480 (16 Nov ko due tha, ab overdue hai), UPPCL bijli ka bill ₹2,140 aaj raat 12 baje tak bharna hai, aur Ration Card e-KYC aaj shaam 5 baje se pehle karwana hai.`,
+      answer: `Aapki ${activeDeadlines.length} zaroori deadlines baaki hain: ${summaryList}.`,
       needsClarification: false,
       referencedMessageIds: refIds,
       safetyNote: '',
@@ -590,25 +816,69 @@ function deterministicFallbackAnswer(
     q.includes('डॉक्टर')
   ) {
     const hosp = messages.find((m) => m.category === 'Healthcare');
+    if (!hosp) {
+      return {
+        answer: isEn
+          ? 'No hospital or doctor appointment message was found in your active messages.'
+          : isHi
+            ? 'आपके संदेशों में अभी अस्पताल या डॉक्टर से जुड़ी कोई जानकारी नहीं मिली है।'
+            : 'Aapke messages mein abhi hospital ya doctor appointment ki koi jankari nahi mili.',
+        needsClarification: false,
+        referencedMessageIds: [],
+        safetyNote: '',
+      };
+    }
     return {
       answer: isEn
-        ? 'Your doctor appointment with Dr. R. K. Verma is on Saturday, 21 November at 9:30 AM in Room 14 (Ground Floor), Token #28. Please carry your previous prescription and fasting blood sugar report.'
+        ? `Healthcare update from ${hosp.sender} (${hosp.dateLabel}): ${hosp.title}. ${hosp.originalText.slice(0, 220)}`
         : isHi
-          ? 'आपकी डॉक्टर आर. के. वर्मा से जांच शनिवार 21 नवंबर को सुबह 9:30 बजे कमरा नंबर 14 में है (टोकन #28)। पुराना पर्चा और खाली पेट शुगर रिपोर्ट साथ ले जाएं।'
-          : 'Aapki Dr. R. K. Verma se OPD appointment Shanivar 21 November ko subah 9:30 baje Room No. 14 mein hai (Token #28). Purana parcha aur khali pet sugar report saath le jaayein.',
+          ? `${hosp.sender} से स्वास्थ्य संदेश (${hosp.dateLabel}): ${hosp.title}। ${hosp.originalText.slice(0, 220)}`
+          : `${hosp.sender} se health update (${hosp.dateLabel}): ${hosp.title}. ${hosp.originalText.slice(0, 220)}`,
       needsClarification: false,
-      referencedMessageIds: hosp ? [hosp.id] : [],
+      referencedMessageIds: [hosp.id],
       safetyNote: '',
     };
   }
 
-  // Today's important messages (default strong match for "Aaj kya important message aaya?")
+  // Today's important messages (computed dynamically from active messages & deadlines)
   const todayUrgent = messages.filter((m) => m.isToday || m.importance === 'urgent');
-  const ids = todayUrgent.slice(0, 4).map((m) => m.id);
+  const highlights = todayUrgent.length > 0 ? todayUrgent.slice(0, 3) : messages.slice(0, 3);
+  const ids = highlights.map((m) => m.id);
+
+  if (highlights.length === 0) {
+    const pendingDeadlines = deadlines.filter((d) => !d.completed);
+    if (pendingDeadlines.length > 0) {
+      const top = pendingDeadlines.slice(0, 2).map((d) => `${d.title} (${d.deadlineLabel})`).join(', ');
+      return {
+        answer: isEn
+          ? `You have ${pendingDeadlines.length} pending reminder${pendingDeadlines.length === 1 ? '' : 's'}: ${top}.`
+          : isHi
+            ? `आपके ${pendingDeadlines.length} जरूरी रिमाइंडर बाकी हैं: ${top}।`
+            : `Aapke ${pendingDeadlines.length} zaroori updates baaki hain: ${top}.`,
+        needsClarification: false,
+        referencedMessageIds: pendingDeadlines.slice(0, 2).map((d) => d.linkedMessageId).filter(Boolean),
+        safetyNote: '',
+      };
+    }
+    return {
+      answer: isEn
+        ? 'There are no active messages or pending alerts loaded right now. You can connect Demo SMS or Gmail in Connected Accounts.'
+        : isHi
+          ? 'अभी कोई सक्रिय संदेश उपलब्ध नहीं है। आप Connected Accounts से Demo SMS या Gmail जोड़ सकते हैं।'
+          : 'Abhi koi active message nahi hai. Aap Connected Accounts mein jakar Demo SMS ya Gmail connect kar sakte hain.',
+      needsClarification: false,
+      referencedMessageIds: [],
+      safetyNote: '',
+    };
+  }
+
+  const bulletSummary = highlights
+    .map((m, idx) => `(${idx + 1}) ${m.title} — ${m.sender}`)
+    .join('. ');
+
   if (isEn) {
     return {
-      answer:
-        'Today you have 3 important updates: (1) Your UPPCL electricity bill of Rs. 2,140 is due today before midnight. (2) Ration Card e-KYC must be completed today before 5:00 PM. (3) In SBI, Rs. 12,500 pension arrived this morning and Rs. 1,850 was paid via UPI.',
+      answer: `Here are your ${highlights.length} key updates: ${bulletSummary}.`,
       needsClarification: false,
       referencedMessageIds: ids,
       safetyNote: '',
@@ -616,16 +886,14 @@ function deterministicFallbackAnswer(
   }
   if (isHi) {
     return {
-      answer:
-        'आज 3 जरूरी संदेश आए हैं: (1) आपका ₹2,140 का बिजली बिल आज रात 12 बजे से पहले भरना है। (2) राशन कार्ड का e-KYC आज शाम 5 बजे से पहले कराना है। (3) SBI खाते में सुबह ₹12,500 पेंशन आई और दोपहर में ₹1,850 UPI से खर्च हुए।',
+      answer: `आपके ${highlights.length} प्रमुख अपडेट: ${bulletSummary}।`,
       needsClarification: false,
       referencedMessageIds: ids,
       safetyNote: '',
     };
   }
   return {
-    answer:
-      'Aaj 3 zaroori messages aaye hain: (1) Aapka ₹2,140 ka bijli bill aaj raat 12 baje se pehle bharna hai. (2) Ration Card ka e-KYC aaj shaam 5 baje tak karwana hai. (3) SBI khate mein subah ₹12,500 pension aayi aur ₹1,850 UPI se kirana store ko gaye.',
+    answer: `Aapke ${highlights.length} zaroori updates: ${bulletSummary}.`,
     needsClarification: false,
     referencedMessageIds: ids,
     safetyNote: '',
@@ -633,10 +901,11 @@ function deterministicFallbackAnswer(
 }
 
 app.post('/api/assistant/ask', async (req: Request, res: Response) => {
+  if (!enforceAiRateLimit(req, res, 'assistant_ask', 30)) return;
   try {
     const {
       question,
-      language = 'hinglish',
+      language: rawLanguage = 'hinglish',
       messages = [],
       deadlines = [],
       transactions = [],
@@ -669,45 +938,61 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
       return;
     }
 
+    const safeQuestion = question.trim().slice(0, 1500);
+    const safeLang = resolveAllowedLanguage(rawLanguage, rawLanguage);
+    const language = safeLang.code;
+    const safeMessages = Array.isArray(messages) ? messages.slice(0, 80) : [];
+    const safeDeadlines = Array.isArray(deadlines) ? deadlines.slice(0, 50) : [];
+    const safeTransactions = Array.isArray(transactions) ? transactions.slice(0, 120) : [];
+    const safeWatchAlerts = Array.isArray(watchAlerts) ? watchAlerts.slice(0, 40) : [];
+    const safeWatchEvents = Array.isArray(watchEvents) ? watchEvents.slice(0, 40) : [];
+    const safeAutoPay = Array.isArray(autoPayMandates) ? autoPayMandates.slice(0, 40) : [];
+    const safeRecharges = Array.isArray(mobileRecharges) ? mobileRecharges.slice(0, 40) : [];
+    const safeOffers = Array.isArray(paymentOffers) ? paymentOffers.slice(0, 40) : [];
+    const safeHistory = Array.isArray(history) ? history.slice(-6) : [];
+
     const focusedMessage = focusedMessageId
-      ? messages.find((m) => m.id === focusedMessageId)
+      ? safeMessages.find((m) => m.id === focusedMessageId)
       : undefined;
 
     const ai = getGeminiClient();
     if (!ai) {
       const fallback = deterministicFallbackAnswer(
-        question,
+        safeQuestion,
         language,
-        messages,
-        deadlines,
+        safeMessages,
+        safeDeadlines,
         focusedMessage,
-        transactions,
-        watchAlerts,
-        watchEvents,
-        autoPayMandates,
-        mobileRecharges,
-        paymentOffers
+        safeTransactions,
+        safeWatchAlerts,
+        safeWatchEvents,
+        safeAutoPay,
+        safeRecharges,
+        safeOffers
       );
       res.json(fallback);
       return;
     }
 
-    const sanitizedMessages = messages.map((m) => ({
-      id: m.id,
-      category: m.category,
-      sender: m.sender,
-      channel: m.channel,
-      dateLabel: m.dateLabel,
-      isToday: m.isToday,
-      importance: m.importance,
-      title: m.title,
-      text: m.hasSensitiveOtpOrPin
-        ? m.originalText.replace(/\b\d{4,6}\b/g, '[PROTECTED_CODE]')
-        : m.originalText,
-      ...(m.sourceAccountEmail ? { receivedInGmail: m.sourceAccountEmail } : {}),
-    }));
+    const sanitizedMessages = safeMessages.map((m) => {
+      const rawBody = String(m.originalText || '').slice(0, 800);
+      return {
+        id: m.id,
+        category: m.category,
+        sender: m.sender,
+        channel: m.channel,
+        dateLabel: m.dateLabel,
+        isToday: m.isToday,
+        importance: m.importance,
+        title: String(m.title || '').slice(0, 200),
+        text: m.hasSensitiveOtpOrPin
+          ? rawBody.replace(/\b\d{4,6}\b/g, '[PROTECTED_CODE]')
+          : rawBody,
+        ...(m.sourceAccountEmail ? { receivedInGmail: m.sourceAccountEmail } : {}),
+      };
+    });
 
-    const sanitizedDeadlines = deadlines.map((d) => ({
+    const sanitizedDeadlines = safeDeadlines.map((d) => ({
       id: d.id,
       title: d.title,
       deadlineLabel: d.deadlineLabel,
@@ -717,23 +1002,22 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
       linkedMessageId: d.linkedMessageId,
     }));
 
-    const recentHistory = history
-      .slice(-6)
-      .map((t) => `${t.role === 'user' ? 'User' : 'VaaniSetu'}: ${t.text}`)
+    const recentHistory = safeHistory
+      .map((t) => `${t.role === 'user' ? 'User' : 'VaaniSetu'}: ${String(t.text || '').slice(0, 600)}`)
       .join('\n');
 
     const todayIso = getLocalTodayIso();
     const systemInstruction = `You are VaaniSetu, a warm, patient, trustworthy multilingual Personal Voice Intelligence Assistant for elderly people, rural users, and anyone who struggles with reading English or digital messages.
 
 CRITICAL RULES:
-1. Language Matching: Respond in the language the user spoke/wrote in OR their selected preference ("${language}"). If the user speaks Hinglish (Roman Hindi + English), reply in warm, simple Hinglish. If Hindi script, reply in simple Hindi. Support Marathi, Tamil, Telugu, Bengali, Gujarati, Kannada, Punjabi, Malayalam, and simple English naturally.
+1. Language Matching: Respond in the language the user spoke/wrote in OR their selected preference ("${safeLang.name}"). If the user speaks Hinglish (Roman Hindi + English), reply in warm, simple Hinglish. If Hindi script, reply in simple Hindi. Support Marathi, Tamil, Telugu, Bengali, Gujarati, Kannada, Punjabi, Malayalam, and simple English naturally.
 2. Zero Hallucination & Strict Grounding: ONLY cite amounts, dates, senders, balances, deadlines, AutoPay mandates, Mobile Recharges, Cashback & Payment-App Offers, and Message Watch records present in the provided context. NEVER invent financial amounts, expiry dates, promotional links, OTPs, PINs, or deadlines. If a field (like offer expiry date, recharge expiry date, or AutoPay debit amount) is null/unavailable, explicitly say it is not mentioned.
 3. Unclear / Ambiguous / Noisy Speech: If the user's question is too vague, noisy, incomplete, or ambiguous (e.g., "wo wala paisa", "check karo", gibberish), set needsClarification=true and politely ask a simple clarifying question instead of guessing.
 4. Privacy & Safety: Never reveal or read aloud OTPs/delivery codes unless explicitly requested with caution; remind users never to share OTPs over phone calls. Never disclose unmasked phone numbers.
 5. Clarity for Elderly Users: Keep answers concise (2 to 4 short sentences), easy to listen to when read aloud, free of technical jargon, and warm in tone.
 6. Today's date is ${todayIso}.`;
 
-    const sanitizedTransactions = transactions.map((t) => ({
+    const sanitizedTransactions = safeTransactions.map((t) => ({
       id: t.id,
       direction: t.direction,
       amount: t.amount,
@@ -744,7 +1028,7 @@ CRITICAL RULES:
       dateLabel: t.dateLabel,
     }));
 
-    const sanitizedAutoPay = autoPayMandates.map((m) => ({
+    const sanitizedAutoPay = safeAutoPay.map((m) => ({
       id: m.id,
       serviceName: m.serviceName,
       amount: m.amount,
@@ -759,7 +1043,7 @@ CRITICAL RULES:
       sourceMessageId: m.sourceMessageId,
     }));
 
-    const sanitizedRecharges = mobileRecharges.map((r) => ({
+    const sanitizedRecharges = safeRecharges.map((r) => ({
       id: r.id,
       operator: r.operator,
       amount: r.amount,
@@ -772,7 +1056,7 @@ CRITICAL RULES:
       sourceMessageId: r.sourceMessageId,
     }));
 
-    const sanitizedOffers = paymentOffers.map((o) => ({
+    const sanitizedOffers = safeOffers.map((o) => ({
       id: o.id,
       paymentPlatform: o.paymentPlatform,
       merchantName: o.merchantName,
@@ -791,69 +1075,73 @@ CRITICAL RULES:
       sourceMessageId: o.sourceMessageId,
     }));
 
-    const promptContent = `Selected language preference: ${language}
+    const promptContent = `Selected language preference: ${safeLang.name}
 ${focusedMessage ? `User is currently viewing this specific message: ${JSON.stringify(focusedMessage)}\n` : ''}
 ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}
 Authorized Messages:
-${JSON.stringify(sanitizedMessages, null, 2)}
+${JSON.stringify(sanitizedMessages)}
 
 Tracked Deadlines:
-${JSON.stringify(sanitizedDeadlines, null, 2)}
+${JSON.stringify(sanitizedDeadlines)}
 
 Message Watch Alerts (Intezaar Wale Messages):
-${JSON.stringify(watchAlerts, null, 2)}
+${JSON.stringify(safeWatchAlerts)}
 
 Message Watch Received Events:
-${JSON.stringify(watchEvents, null, 2)}
+${JSON.stringify(safeWatchEvents)}
 
 Parsed Payment & Transaction History:
-${JSON.stringify(sanitizedTransactions, null, 2)}
+${JSON.stringify(sanitizedTransactions)}
 
 Tracked AutoPay Mandates & Subscriptions:
-${JSON.stringify(sanitizedAutoPay, null, 2)}
+${JSON.stringify(sanitizedAutoPay)}
 
 Tracked Mobile Recharge History:
-${JSON.stringify(sanitizedRecharges, null, 2)}
+${JSON.stringify(sanitizedRecharges)}
 
 Tracked Cashback & Payment-App Offers:
-${JSON.stringify(sanitizedOffers, null, 2)}
+${JSON.stringify(sanitizedOffers)}
 
 Active Upcoming Financial Reminders:
-${JSON.stringify(financeReminders, null, 2)}
+${JSON.stringify(Array.isArray(financeReminders) ? financeReminders.slice(0, 40) : [])}
 
-User Question: "${question.trim()}"`;
+User Question: "${safeQuestion}"`;
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: promptContent,
-      config: {
-        systemInstruction,
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            answer: {
-              type: Type.STRING,
-              description: 'Warm, clear spoken-friendly answer in the user language.',
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: promptContent,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              answer: {
+                type: Type.STRING,
+                description: 'Warm, clear spoken-friendly answer in the user language.',
+              },
+              needsClarification: {
+                type: Type.BOOLEAN,
+                description: 'True if the query was unclear/ambiguous and needs clarification.',
+              },
+              referencedMessageIds: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'IDs of messages used to answer this question.',
+              },
+              safetyNote: {
+                type: Type.STRING,
+                description: 'Optional short privacy/safety reminder if financial/OTP topic.',
+              },
             },
-            needsClarification: {
-              type: Type.BOOLEAN,
-              description: 'True if the query was unclear/ambiguous and needs clarification.',
-            },
-            referencedMessageIds: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'IDs of messages used to answer this question.',
-            },
-            safetyNote: {
-              type: Type.STRING,
-              description: 'Optional short privacy/safety reminder if financial/OTP topic.',
-            },
+            required: ['answer', 'needsClarification', 'referencedMessageIds', 'safetyNote'],
           },
-          required: ['answer', 'needsClarification', 'referencedMessageIds', 'safetyNote'],
         },
-      },
-    });
+      }),
+      18000,
+      'Assistant response'
+    );
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as {
       answer?: string;
@@ -901,32 +1189,35 @@ User Question: "${question.trim()}"`;
       paymentOffers?: PaymentOfferRecord[];
       focusedMessageId?: string;
     };
+    const safeLang = resolveAllowedLanguage(language, language);
+    const safeMsgs = Array.isArray(messages) ? messages.slice(0, 80) : [];
     const focused = focusedMessageId
-      ? messages.find((m) => m.id === focusedMessageId)
+      ? safeMsgs.find((m) => m.id === focusedMessageId)
       : undefined;
     res.json(
       deterministicFallbackAnswer(
-        question,
-        language,
-        messages,
-        deadlines,
+        String(question || ''),
+        safeLang.code,
+        safeMsgs,
+        Array.isArray(deadlines) ? deadlines.slice(0, 50) : [],
         focused,
-        transactions,
-        watchAlerts,
-        watchEvents,
-        autoPayMandates,
-        mobileRecharges,
-        paymentOffers
+        Array.isArray(transactions) ? transactions.slice(0, 120) : [],
+        Array.isArray(watchAlerts) ? watchAlerts.slice(0, 40) : [],
+        Array.isArray(watchEvents) ? watchEvents.slice(0, 40) : [],
+        Array.isArray(autoPayMandates) ? autoPayMandates.slice(0, 40) : [],
+        Array.isArray(mobileRecharges) ? mobileRecharges.slice(0, 40) : [],
+        Array.isArray(paymentOffers) ? paymentOffers.slice(0, 40) : []
       )
     );
   }
 });
 
 app.post('/api/message-watch/extract-alert', async (req: Request, res: Response) => {
+  if (!enforceAiRateLimit(req, res, 'extract_alert', 25)) return;
   try {
     const {
       command = '',
-      language = 'hinglish',
+      language: rawLanguage = 'hinglish',
       defaultCombo = 'sound_vibration',
     } = req.body as {
       command?: string;
@@ -934,10 +1225,22 @@ app.post('/api/message-watch/extract-alert', async (req: Request, res: Response)
       defaultCombo?: string;
     };
 
-    if (!command.trim()) {
+    if (typeof command !== 'string' || !command.trim()) {
       res.status(400).json({ error: 'Command text required' });
       return;
     }
+
+    const safeCommand = command.trim().slice(0, 1000);
+    const safeLang = resolveAllowedLanguage(rawLanguage, rawLanguage);
+    const allowedCombos = new Set([
+      'sound_only',
+      'vibration_only',
+      'voice_only',
+      'sound_vibration',
+      'voice_vibration',
+      'sound_voice_vibration',
+    ]);
+    const safeCombo = allowedCombos.has(defaultCombo) ? defaultCombo : 'sound_vibration';
 
     const ai = getGeminiClient();
     if (!ai) {
@@ -945,39 +1248,43 @@ app.post('/api/message-watch/extract-alert', async (req: Request, res: Response)
       return;
     }
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Extract structured Message Watch alert details from this user request (${language}):
-"${command.trim()}"
-Default notificationCombo if not mentioned: "${defaultCombo}".
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Extract structured Message Watch alert details from this user request (${safeLang.name}):
+"${safeCommand}"
+Default notificationCombo if not mentioned: "${safeCombo}".
 Allowed categories: Banking, Bills, Healthcare, Government, Other.
 Allowed notificationCombo values: sound_only, vibration_only, voice_only, sound_vibration, voice_vibration, sound_voice_vibration.`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            alertName: { type: Type.STRING },
-            sender: { type: Type.STRING },
-            keywords: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              alertName: { type: Type.STRING },
+              sender: { type: Type.STRING },
+              keywords: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              description: { type: Type.STRING },
+              category: { type: Type.STRING },
+              notificationCombo: { type: Type.STRING },
             },
-            description: { type: Type.STRING },
-            category: { type: Type.STRING },
-            notificationCombo: { type: Type.STRING },
+            required: [
+              'alertName',
+              'sender',
+              'keywords',
+              'description',
+              'category',
+              'notificationCombo',
+            ],
           },
-          required: [
-            'alertName',
-            'sender',
-            'keywords',
-            'description',
-            'category',
-            'notificationCombo',
-          ],
         },
-      },
-    });
+      }),
+      15000,
+      'Alert extraction'
+    );
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as Record<string, unknown>;
     res.json(parsed);
@@ -988,45 +1295,68 @@ Allowed notificationCombo values: sound_only, vibration_only, voice_only, sound_
 });
 
 app.post('/api/assistant/explain-message', async (req: Request, res: Response) => {
+  if (!enforceAiRateLimit(req, res, 'explain_msg', 30)) return;
   try {
-    const { message, language = 'hinglish' } = req.body as {
+    const { message, language: rawLanguage = 'hinglish' } = req.body as {
       message?: IncomingMessage;
       language?: string;
     };
-    if (!message) {
+    if (!message || typeof message !== 'object') {
       res.status(400).json({ error: 'Message required' });
+      return;
+    }
+
+    const safeLang = resolveAllowedLanguage(rawLanguage, rawLanguage);
+    const safeTitle = String(message.title || '').slice(0, 200);
+    const safeSender = String(message.sender || '').slice(0, 120);
+    const safeDate = String(message.dateLabel || '').slice(0, 80);
+    const rawOriginal = String(message.originalText || '').slice(0, 4000);
+    const safeBody = message.hasSensitiveOtpOrPin
+      ? rawOriginal.replace(/\b\d{4,6}\b/g, '[PROTECTED_CODE]')
+      : rawOriginal;
+
+    const cacheKey = hashShortKey(`${safeLang.code}:${safeSender}:${safeTitle}:${safeBody}`);
+    const cached = aiExplainCache.get(cacheKey);
+    if (cached) {
+      res.json({ explanation: cached });
       return;
     }
 
     const ai = getGeminiClient();
     if (!ai) {
       res.json({
-        explanation: `${message.title} — ${message.originalText}`,
+        explanation: `${safeTitle} — ${safeBody}`,
       });
       return;
     }
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Explain this message simply in ${language} in 2-3 short, warm sentences suitable for an elderly person. Never invent numbers or deadlines.
-Sender: ${message.sender}
-Date: ${message.dateLabel}
-Subject/Title: ${message.title}
-Body: ${message.originalText}`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            explanation: { type: Type.STRING },
+    const response = await withTimeout(
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Explain this message simply in ${safeLang.name} in 2-3 short, warm sentences suitable for an elderly person. Never invent numbers or deadlines.
+Sender: ${safeSender}
+Date: ${safeDate}
+Subject/Title: ${safeTitle}
+Body: ${safeBody}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              explanation: { type: Type.STRING },
+            },
+            required: ['explanation'],
           },
-          required: ['explanation'],
         },
-      },
-    });
+      }),
+      15000,
+      'Message explanation'
+    );
 
     const parsed = JSON.parse((response.text ?? '{}').trim()) as { explanation?: string };
-    res.json({ explanation: parsed.explanation ?? message.originalText });
+    const finalExplanation = parsed.explanation?.trim() || safeBody;
+    aiExplainCache.set(cacheKey, finalExplanation);
+    res.json({ explanation: finalExplanation });
   } catch (err) {
     console.error('Explain message error:', err);
     const { message } = req.body as { message?: IncomingMessage };
@@ -1162,6 +1492,7 @@ app.post('/api/finance/reminders/restore', (req: Request, res: Response) => {
 
 app.post('/api/finance/parse-message', async (req: Request, res: Response) => {
   try {
+    if (!enforceAiRateLimit(req, res, 'finance_parse', 30)) return;
     const {
       rawText = '',
       sender = 'Manual Message',
@@ -1179,15 +1510,21 @@ app.post('/api/finance/parse-message', async (req: Request, res: Response) => {
       return;
     }
 
+    const safeText = rawText.trim().slice(0, 4000);
+    const safeSender = String(sender || 'Manual Message').trim().slice(0, 120) || 'Manual Message';
+    const safeDateIso = /^\d{4}-\d{2}-\d{2}$/.test(String(dateIso))
+      ? String(dateIso)
+      : getLocalTodayIso();
+
     const extracted = extractAutoPayAndRechargeRecords({
       messages: [],
       smsMode: 'disconnected',
       ingestedMessages: [
         {
           id: `parse-${Date.now()}`,
-          rawText: rawText.trim(),
-          sender: sender.trim() || 'SMS/Email Alert',
-          dateIso,
+          rawText: safeText,
+          sender: safeSender || 'SMS/Email Alert',
+          dateIso: safeDateIso,
           channel,
           createdAt: new Date().toISOString(),
         },
@@ -1220,9 +1557,9 @@ app.post('/api/finance/parse-message', async (req: Request, res: Response) => {
       ingestedMessages: [
         {
           id: `parse-offer-${Date.now()}`,
-          rawText: rawText.trim(),
-          sender: sender.trim() || 'Payment App Alert',
-          dateIso,
+          rawText: safeText,
+          sender: safeSender || 'Payment App Alert',
+          dateIso: safeDateIso,
           channel,
           createdAt: new Date().toISOString(),
         },
@@ -1246,33 +1583,37 @@ app.post('/api/finance/parse-message', async (req: Request, res: Response) => {
       return;
     }
 
-    const aiResponse = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Classify whether this SMS/Email is an AutoPay/mandate notification, a Mobile Recharge confirmation, or neither. NEVER invent amounts, dates, or validity days if missing.
-Sender: ${sender}
-Message Date (YYYY-MM-DD): ${dateIso}
-Text: "${rawText.trim()}"`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            detectedType: { type: Type.STRING, description: 'autopay | recharge | none' },
-            serviceOrOperator: { type: Type.STRING },
-            amount: { type: Type.NUMBER, nullable: true },
-            mandateLimit: { type: Type.NUMBER, nullable: true },
-            nextPaymentDate: { type: Type.STRING, nullable: true },
-            paymentFrequency: { type: Type.STRING, nullable: true },
-            paymentStatus: { type: Type.STRING, nullable: true },
-            mandateStatus: { type: Type.STRING, nullable: true },
-            validityDays: { type: Type.INTEGER, nullable: true },
-            dataAllowance: { type: Type.STRING, nullable: true },
-            callingBenefits: { type: Type.STRING, nullable: true },
+    const aiResponse = await withTimeout(
+      ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Classify whether this SMS/Email is an AutoPay/mandate notification, a Mobile Recharge confirmation, or neither. NEVER invent amounts, dates, or validity days if missing.
+Sender: ${safeSender}
+Message Date (YYYY-MM-DD): ${safeDateIso}
+Text: "${safeText}"`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              detectedType: { type: Type.STRING, description: 'autopay | recharge | none' },
+              serviceOrOperator: { type: Type.STRING },
+              amount: { type: Type.NUMBER, nullable: true },
+              mandateLimit: { type: Type.NUMBER, nullable: true },
+              nextPaymentDate: { type: Type.STRING, nullable: true },
+              paymentFrequency: { type: Type.STRING, nullable: true },
+              paymentStatus: { type: Type.STRING, nullable: true },
+              mandateStatus: { type: Type.STRING, nullable: true },
+              validityDays: { type: Type.INTEGER, nullable: true },
+              dataAllowance: { type: Type.STRING, nullable: true },
+              callingBenefits: { type: Type.STRING, nullable: true },
+            },
+            required: ['detectedType', 'serviceOrOperator'],
           },
-          required: ['detectedType', 'serviceOrOperator'],
         },
-      },
-    });
+      }),
+      15000,
+      'Finance message parse'
+    );
 
     const parsed = JSON.parse((aiResponse.text ?? '{}').trim()) as Record<string, unknown>;
     if (parsed.detectedType === 'autopay') {
@@ -1617,7 +1958,8 @@ app.post(
         return;
       }
       if (err instanceof GmailUpstreamError) {
-        res.status(err.status).json({ error: err.message, details: err.details });
+        console.warn('Gmail upstream sync error:', err.status, err.details?.slice(0, 200));
+        res.status(err.status).json({ error: err.message });
         return;
       }
       console.error('Backend Gmail sync error:', err);
@@ -1651,7 +1993,8 @@ app.get(
         return;
       }
       if (err instanceof GmailUpstreamError) {
-        res.status(err.status).json({ error: err.message, details: err.details });
+        console.warn('Gmail upstream messages error:', err.status, err.details?.slice(0, 200));
+        res.status(err.status).json({ error: err.message });
         return;
       }
       console.error('Backend Gmail messages error:', err);
@@ -1695,7 +2038,8 @@ app.get(
         return;
       }
       if (err instanceof GmailUpstreamError) {
-        res.status(err.status).json({ error: err.message, details: err.details });
+        console.warn('Gmail upstream newsletters error:', err.status, err.details?.slice(0, 200));
+        res.status(err.status).json({ error: err.message });
         return;
       }
       console.error('Backend Gmail newsletters error:', err);
@@ -1732,7 +2076,8 @@ app.get('/api/gmail/messages', async (req: Request, res: Response) => {
       return;
     }
     if (err instanceof GmailUpstreamError) {
-      res.status(err.status).json({ error: err.message, details: err.details });
+      console.warn('Gmail proxy upstream error:', err.status, err.details?.slice(0, 200));
+      res.status(err.status).json({ error: err.message });
       return;
     }
     console.error('Gmail proxy error:', err);
@@ -2247,7 +2592,8 @@ app.get('/api/gmail/newsletters', async (req: Request, res: Response) => {
       return;
     }
     if (err instanceof GmailUpstreamError) {
-      res.status(err.status).json({ error: err.message, details: err.details });
+      console.warn('Gmail newsletters upstream error:', err.status, err.details?.slice(0, 200));
+      res.status(err.status).json({ error: err.message });
       return;
     }
     console.error('Gmail newsletters error:', err);
@@ -2658,7 +3004,8 @@ app.get(
         return;
       }
       if (err instanceof GmailUpstreamError) {
-        res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+        console.warn('Backend Gmail inbox upstream error:', err.status, err.details?.slice(0, 200));
+        res.status(err.status).json({ code: err.code, error: err.message });
         return;
       }
       console.error('Backend Gmail inbox error:', err);
@@ -2699,7 +3046,8 @@ app.get(
         return;
       }
       if (err instanceof GmailUpstreamError) {
-        res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+        console.warn('Backend Gmail detail upstream error:', err.status, err.details?.slice(0, 200));
+        res.status(err.status).json({ code: err.code, error: err.message });
         return;
       }
       console.error('Backend Gmail detail error:', err);
@@ -2734,7 +3082,8 @@ app.post(
         return;
       }
       if (err instanceof GmailUpstreamError) {
-        res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+        console.warn('Backend Gmail trash upstream error:', err.status, err.details?.slice(0, 200));
+        res.status(err.status).json({ code: err.code, error: err.message });
         return;
       }
       console.error('Backend Gmail trash error:', err);
@@ -2788,7 +3137,8 @@ app.get('/api/gmail/inbox', async (req: Request, res: Response) => {
       return;
     }
     if (err instanceof GmailUpstreamError) {
-      res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+      console.warn('Gmail inbox upstream error:', err.status, err.details?.slice(0, 200));
+      res.status(err.status).json({ code: err.code, error: err.message });
       return;
     }
     console.error('Gmail inbox error:', err);
@@ -2820,7 +3170,8 @@ app.get('/api/gmail/inbox/:messageId', async (req: Request, res: Response) => {
     res.json({ email });
   } catch (err) {
     if (err instanceof GmailUpstreamError) {
-      res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+      console.warn('Gmail detail upstream error:', err.status, err.details?.slice(0, 200));
+      res.status(err.status).json({ code: err.code, error: err.message });
       return;
     }
     console.error('Gmail detail error:', err);
@@ -2849,7 +3200,8 @@ app.post('/api/gmail/inbox/:messageId/trash', async (req: Request, res: Response
     res.json(result);
   } catch (err) {
     if (err instanceof GmailUpstreamError) {
-      res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+      console.warn('Gmail trash upstream error:', err.status, err.details?.slice(0, 200));
+      res.status(err.status).json({ code: err.code, error: err.message });
       return;
     }
     console.error('Gmail trash error:', err);
@@ -2858,16 +3210,18 @@ app.post('/api/gmail/inbox/:messageId/trash', async (req: Request, res: Response
 });
 
 app.post('/api/gmail/classify', async (req: Request, res: Response) => {
+  if (!enforceAiRateLimit(req, res, 'gmail_classify', 30)) return;
   try {
     const items = Array.isArray(req.body?.emails)
       ? (req.body.emails as Array<{
+          id?: string;
           gmailMessageId?: string;
           subject?: string;
           senderName?: string;
           senderEmail?: string;
           snippet?: string;
           labelIds?: string[];
-        }>).slice(0, 30)
+        }>).slice(0, 40)
       : [];
 
     if (items.length === 0) {
@@ -2876,17 +3230,46 @@ app.post('/api/gmail/classify', async (req: Request, res: Response) => {
     }
 
     const resultMap: Record<string, GmailEmailCategory> = {};
-    const toClassify: typeof items = [];
+    const toClassify: Array<{
+      clientId: string;
+      cacheId: string;
+      subject: string;
+      senderName: string;
+      senderEmail: string;
+      snippet: string;
+      labelIds: string[];
+    }> = [];
 
     for (const item of items) {
-      const id = String(item.gmailMessageId || '').trim();
-      if (!id) continue;
-      const cached = getCachedAiEmailCategory(id);
+      const clientId = String(item.id || item.gmailMessageId || '').trim();
+      const cacheId = String(item.gmailMessageId || item.id || '').trim();
+      if (!clientId || !cacheId) continue;
+
+      const cached = getCachedAiEmailCategory(cacheId);
       if (cached) {
-        resultMap[id] = cached;
-      } else {
-        toClassify.push(item);
+        resultMap[clientId] = cached;
+        continue;
       }
+
+      const deterministic = classifyGmailEmailDeterministic({
+        subject: String(item.subject || ''),
+        senderName: String(item.senderName || ''),
+        senderEmail: String(item.senderEmail || ''),
+        snippet: String(item.snippet || ''),
+        labelIds: Array.isArray(item.labelIds) ? item.labelIds : [],
+      });
+
+      toClassify.push({
+        clientId,
+        cacheId,
+        subject: String(item.subject || '').slice(0, 180),
+        senderName: String(item.senderName || '').slice(0, 120),
+        senderEmail: String(item.senderEmail || '').slice(0, 160),
+        snippet: String(item.snippet || '').slice(0, 260),
+        labelIds: Array.isArray(item.labelIds) ? item.labelIds : [],
+      });
+      // Seed provisional fallback in case AI skips an ID
+      resultMap[clientId] = deterministic;
     }
 
     if (toClassify.length === 0) {
@@ -2897,15 +3280,7 @@ app.post('/api/gmail/classify', async (req: Request, res: Response) => {
     const ai = getGeminiClient();
     if (!ai) {
       for (const item of toClassify) {
-        const id = String(item.gmailMessageId || '').trim();
-        if (!id) continue;
-        resultMap[id] = classifyGmailEmailDeterministic({
-          subject: String(item.subject || ''),
-          senderName: String(item.senderName || ''),
-          senderEmail: String(item.senderEmail || ''),
-          snippet: String(item.snippet || ''),
-          labelIds: Array.isArray(item.labelIds) ? item.labelIds : [],
-        });
+        setCachedAiEmailCategory(item.cacheId, resultMap[item.clientId]);
       }
       res.json({ categories: resultMap, aiUsed: false });
       return;
@@ -2913,15 +3288,16 @@ app.post('/api/gmail/classify', async (req: Request, res: Response) => {
 
     try {
       const promptPayload = toClassify.map((it) => ({
-        id: String(it.gmailMessageId || ''),
-        from: `${String(it.senderName || '')} <${String(it.senderEmail || '')}>`,
-        subject: String(it.subject || '').slice(0, 180),
-        snippet: String(it.snippet || '').slice(0, 260),
+        id: it.clientId,
+        from: `${it.senderName} <${it.senderEmail}>`,
+        subject: it.subject,
+        snippet: it.snippet,
       }));
 
-      const aiRes = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: `Classify each email into EXACTLY ONE primary category from this list:
+      const aiRes = await withTimeout(
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Classify each email into EXACTLY ONE primary category from this list:
 - "Personal"
 - "Offers & Promotions"
 - "Professional / Work"
@@ -2934,62 +3310,61 @@ If uncertain or ambiguous, assign "Other". Never assign multiple categories.
 
 Emails:
 ${JSON.stringify(promptPayload)}`,
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              classifications: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    category: {
-                      type: Type.STRING,
-                      enum: [...GMAIL_PRIMARY_CATEGORIES],
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                classifications: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      id: { type: Type.STRING },
+                      category: {
+                        type: Type.STRING,
+                        enum: [...GMAIL_PRIMARY_CATEGORIES],
+                      },
                     },
+                    required: ['id', 'category'],
                   },
-                  required: ['id', 'category'],
                 },
               },
+              required: ['classifications'],
             },
-            required: ['classifications'],
           },
-        },
-      });
+        }),
+        15000,
+        'Gmail email classification'
+      );
 
       const parsed = JSON.parse((aiRes.text ?? '{}').trim()) as {
         classifications?: Array<{ id?: string; category?: string }>;
       };
       const validSet = new Set<string>(GMAIL_PRIMARY_CATEGORIES);
+      const cacheIdByClientId = new Map(toClassify.map((t) => [t.clientId, t.cacheId]));
       for (const entry of parsed.classifications ?? []) {
-        const id = String(entry.id || '').trim();
+        const clientId = String(entry.id || '').trim();
         const cat = String(entry.category || '').trim() as GmailEmailCategory;
-        if (id && validSet.has(cat)) {
-          resultMap[id] = cat;
-          setCachedAiEmailCategory(id, cat);
+        if (clientId && validSet.has(cat)) {
+          resultMap[clientId] = cat;
+          const cacheId = cacheIdByClientId.get(clientId) || clientId;
+          setCachedAiEmailCategory(cacheId, cat);
         }
       }
+      for (const item of toClassify) {
+        setCachedAiEmailCategory(item.cacheId, resultMap[item.clientId]);
+      }
+      res.json({ categories: resultMap, aiUsed: true });
+      return;
     } catch {
       // Fall back cleanly to deterministic classifier per unmapped item
+      for (const item of toClassify) {
+        setCachedAiEmailCategory(item.cacheId, resultMap[item.clientId]);
+      }
+      res.json({ categories: resultMap, aiUsed: false });
+      return;
     }
-
-    for (const item of toClassify) {
-      const id = String(item.gmailMessageId || '').trim();
-      if (!id || resultMap[id]) continue;
-      const fallbackCat = classifyGmailEmailDeterministic({
-        subject: String(item.subject || ''),
-        senderName: String(item.senderName || ''),
-        senderEmail: String(item.senderEmail || ''),
-        snippet: String(item.snippet || ''),
-        labelIds: Array.isArray(item.labelIds) ? item.labelIds : [],
-      });
-      resultMap[id] = fallbackCat;
-      setCachedAiEmailCategory(id, fallbackCat);
-    }
-
-    res.json({ categories: resultMap, aiUsed: true });
   } catch (err) {
     console.error('Gmail classify error:', err);
     res.json({ categories: {}, aiUsed: false });
@@ -2997,6 +3372,7 @@ ${JSON.stringify(promptPayload)}`,
 });
 
 app.post('/api/newsletter/translate-sections', async (req: Request, res: Response) => {
+  if (!enforceAiRateLimit(req, res, 'nl_translate', 20)) return;
   try {
     const {
       sections = [],
@@ -3015,11 +3391,19 @@ app.post('/api/newsletter/translate-sections', async (req: Request, res: Respons
 
     const cleanedSections = sections
       .slice(0, 80)
-      .map((s) => (typeof s === 'string' ? s.trim() : ''))
+      .map((s) => (typeof s === 'string' ? s.trim().slice(0, 2000) : ''))
       .filter(Boolean);
 
     if (cleanedSections.length === 0) {
       res.status(400).json({ error: 'No readable sections found to translate.' });
+      return;
+    }
+
+    const safeLang = resolveAllowedLanguage(targetLanguage, targetLanguageName);
+    const cacheKey = hashShortKey(`${safeLang.code}:${JSON.stringify(cleanedSections)}`);
+    const cached = aiTranslateCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
       return;
     }
 
@@ -3033,16 +3417,25 @@ app.post('/api/newsletter/translate-sections', async (req: Request, res: Respons
       return;
     }
 
-    const languageGuidance =
-      targetLanguage === 'hinglish'
-        ? 'Natural everyday spoken Hinglish (easy Roman-script Hindi mixed with common English terms as spoken across India, e.g., "Aaj subah ke news mein..."). Avoid pure complex Sanskritized Hindi.'
-        : targetLanguage === 'en'
-          ? 'Clear, natural, warm everyday English easy to listen to aloud.'
-          : `Natural, clear, warm spoken ${targetLanguageName} in its native script, preserving all facts, numbers, dates, names, and original meaning accurately.`;
+    const inflight = aiTranslateInflight.get(cacheKey);
+    if (inflight) {
+      const result = await inflight;
+      res.json(result);
+      return;
+    }
 
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: `Translate each item in the following JSON array of newsletter sections into ${targetLanguageName}.
+    const languageGuidance =
+      safeLang.code === 'hinglish'
+        ? 'Natural everyday spoken Hinglish (easy Roman-script Hindi mixed with common English terms as spoken across India, e.g., "Aaj subah ke news mein..."). Avoid pure complex Sanskritized Hindi.'
+        : safeLang.code === 'en'
+          ? 'Clear, natural, warm everyday English easy to listen to aloud.'
+          : `Natural, clear, warm spoken ${safeLang.name} in its native script, preserving all facts, numbers, dates, names, and original meaning accurately.`;
+
+    const runPromise = (async () => {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: `Translate each item in the following JSON array of newsletter sections into ${safeLang.name}.
 
 Style & Accuracy Rules:
 1. Target language style: ${languageGuidance}
@@ -3052,39 +3445,50 @@ Style & Accuracy Rules:
 
 Input Sections JSON:
 ${JSON.stringify(cleanedSections)}`,
-      config: {
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            translatedSections: {
-              type: Type.ARRAY,
-              items: { type: Type.STRING },
-              description: 'Translated sections matching the input array length and order.',
+          config: {
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                translatedSections: {
+                  type: Type.ARRAY,
+                  items: { type: Type.STRING },
+                  description: 'Translated sections matching the input array length and order.',
+                },
+              },
+              required: ['translatedSections'],
             },
           },
-          required: ['translatedSections'],
-        },
-      },
-    });
+        }),
+        22000,
+        'Newsletter translation'
+      );
 
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-      translatedSections?: string[];
-    };
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        translatedSections?: string[];
+      };
 
-    if (!Array.isArray(parsed.translatedSections) || parsed.translatedSections.length === 0) {
-      throw new Error('Empty translation response');
+      if (!Array.isArray(parsed.translatedSections) || parsed.translatedSections.length === 0) {
+        throw new Error('Empty translation response');
+      }
+
+      const alignedSections = cleanedSections.map((original, idx) => {
+        const candidate = parsed.translatedSections?.[idx];
+        return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : original;
+      });
+
+      const payload = { translatedSections: alignedSections, fallbackUsed: false };
+      aiTranslateCache.set(cacheKey, payload);
+      return payload;
+    })();
+
+    aiTranslateInflight.set(cacheKey, runPromise);
+    try {
+      const result = await runPromise;
+      res.json(result);
+    } finally {
+      aiTranslateInflight.delete(cacheKey);
     }
-
-    const alignedSections = cleanedSections.map((original, idx) => {
-      const candidate = parsed.translatedSections?.[idx];
-      return typeof candidate === 'string' && candidate.trim() ? candidate.trim() : original;
-    });
-
-    res.json({
-      translatedSections: alignedSections,
-      fallbackUsed: false,
-    });
   } catch (err) {
     console.error('Newsletter translate error:', err);
     const details = extractGeminiErrorDetails(err);
@@ -3093,6 +3497,7 @@ ${JSON.stringify(cleanedSections)}`,
 });
 
 app.post('/api/newsletter/summarize', async (req: Request, res: Response) => {
+  if (!enforceAiRateLimit(req, res, 'nl_summarize', 20)) return;
   try {
     const {
       newsletterId = '',
@@ -3119,8 +3524,17 @@ app.post('/api/newsletter/summarize', async (req: Request, res: Response) => {
           .filter(Boolean)
       : [];
 
-    if (cleanedSections.length === 0 && !subject.trim()) {
+    if (cleanedSections.length === 0 && !String(subject || '').trim()) {
       res.status(400).json({ error: 'No readable newsletter content found to summarize.' });
+      return;
+    }
+
+    const safeLang = resolveAllowedLanguage(targetLanguage, targetLanguageName);
+    const combinedText = cleanedSections.join('\n\n').slice(0, 18000);
+    const cacheKey = hashShortKey(`${safeLang.code}:${String(newsletterId || '')}:${String(subject || '')}:${combinedText.slice(0, 2000)}:${combinedText.length}`);
+    const cached = aiSummaryCache.get(cacheKey);
+    if (cached) {
+      res.json(cached);
       return;
     }
 
@@ -3132,7 +3546,13 @@ app.post('/api/newsletter/summarize', async (req: Request, res: Response) => {
       return;
     }
 
-    const combinedText = cleanedSections.join('\n\n').slice(0, 18000);
+    const inflight = aiSummaryInflight.get(cacheKey);
+    if (inflight) {
+      const result = await inflight;
+      res.json(result);
+      return;
+    }
+
     const wordCount = combinedText.split(/\s+/).filter(Boolean).length;
     const lengthGuidance =
       wordCount < 250
@@ -3142,13 +3562,13 @@ app.post('/api/newsletter/summarize', async (req: Request, res: Response) => {
           : 'Detailed newsletter (~2 to 3 minutes spoken, roughly 250 to 400 words). Organize into 3 to 5 clear parts with helpful headings covering core developments, key numbers/dates, and main takeaway.';
 
     const languageGuidance =
-      targetLanguage === 'hinglish'
+      safeLang.code === 'hinglish'
         ? 'Natural everyday spoken Hinglish (easy Roman-script Hindi mixed with common English words as spoken across India, e.g., "Yeh newsletter batata hai ki..."). Write BOTH headings and content in natural Hinglish. Avoid complex pure Sanskritized Hindi.'
-        : targetLanguage === 'hi'
+        : safeLang.code === 'hi'
           ? 'Natural, clear, warm spoken Hindi in Devanagari script. Write BOTH headings and content in simple Hindi.'
-          : targetLanguage === 'en'
+          : safeLang.code === 'en'
             ? 'Clear, natural, concise everyday English easy to read and listen to aloud.'
-            : `Natural, clear, warm ${targetLanguageName} in its native script for both headings and content.`;
+            : `Natural, clear, warm ${safeLang.name} in its native script for both headings and content.`;
 
     const systemInstruction = `You are VaaniSetu's newsletter summarization specialist. Your job is to create genuinely insightful, voice-friendly summaries so users understand all important information without reading or listening to the entire newsletter.
 
@@ -3157,92 +3577,108 @@ STRICT RULES:
 2. Central Topic & Key Value: Identify the central topic, extract the most important developments, preserve relevant statistics, percentages, currency amounts, dates, deadlines, and names of people/organizations, and state the main takeaway clearly.
 3. Strip Fluff: Remove generic greetings, introductions, repetitions, promotional/marketing fluff, sponsor CTAs, and footer boilerplate.
 4. Zero Hallucination: ONLY include facts, figures, dates, and claims actually present in the provided newsletter. Never add external facts or speculate.
-5. Adaptive Structure: Where appropriate (especially for medium/detailed newsletters), organize logically around what the newsletter is about, important developments, what the reader should know, important numbers/dates/findings, and main takeaway — using natural headings in ${targetLanguageName}. Do NOT force all five headings into every summary; keep short newsletters concise with empty headings ("") when a heading isn't needed.
+5. Adaptive Structure: Where appropriate (especially for medium/detailed newsletters), organize logically around what the newsletter is about, important developments, what the reader should know, important numbers/dates/findings, and main takeaway — using natural headings in ${safeLang.name}. Do NOT force all five headings into every summary; keep short newsletters concise with empty headings ("") when a heading isn't needed.
 6. Length & Pacing: ${lengthGuidance} Prioritize important information over arbitrary limits.
 7. Clean Plain Text: Do not use markdown symbols (*, #, _), raw URLs, or bullet characters inside the text so it reads cleanly and speaks naturally via text-to-speech.`;
 
-    const promptContent = `Newsletter ID: ${newsletterId || 'unknown'}
-Sender: ${senderName || 'Newsletter'}
-Date: ${dateLabel || 'Recent'}
-Subject: ${subject || '(Untitled Newsletter)'}
+    const promptContent = `Newsletter ID: ${String(newsletterId || 'unknown').slice(0, 120)}
+Sender: ${String(senderName || 'Newsletter').slice(0, 120)}
+Date: ${String(dateLabel || 'Recent').slice(0, 80)}
+Subject: ${String(subject || '(Untitled Newsletter)').slice(0, 220)}
 
 Full Newsletter Content:
 ${combinedText}`;
 
     const generateSummaryCall = () =>
-      ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: promptContent,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              headline: {
-                type: Type.STRING,
-                description: `One concise sentence summarizing the central topic in ${targetLanguageName}.`,
-              },
-              sections: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    heading: {
-                      type: Type.STRING,
-                      description: `Optional short heading in ${targetLanguageName}, or empty string if unnecessary.`,
-                    },
-                    content: {
-                      type: Type.STRING,
-                      description: `Concise, informative, voice-friendly summary point in ${targetLanguageName}.`,
-                    },
-                  },
-                  required: ['heading', 'content'],
+      withTimeout(
+        ai.models.generateContent({
+          model: 'gemini-4-hydrogen',
+          contents: promptContent,
+          config: {
+            systemInstruction,
+            responseMimeType: 'application/json',
+            responseSchema: {
+              type: Type.OBJECT,
+              properties: {
+                headline: {
+                  type: Type.STRING,
+                  description: `One concise sentence summarizing the central topic in ${safeLang.name}.`,
                 },
-                description: 'Ordered summary sections covering the key information and takeaway.',
+                sections: {
+                  type: Type.ARRAY,
+                  items: {
+                    type: Type.OBJECT,
+                    properties: {
+                      heading: {
+                        type: Type.STRING,
+                        description: `Optional short heading in ${safeLang.name}, or empty string if unnecessary.`,
+                      },
+                      content: {
+                        type: Type.STRING,
+                        description: `Concise, informative, voice-friendly summary point in ${safeLang.name}.`,
+                      },
+                    },
+                    required: ['heading', 'content'],
+                  },
+                  description: 'Ordered summary sections covering the key information and takeaway.',
+                },
               },
+              required: ['headline', 'sections'],
             },
-            required: ['headline', 'sections'],
           },
-        },
-      });
+        }),
+        22000,
+        'Newsletter summarization'
+      );
 
-    let response;
-    try {
-      response = await generateSummaryCall();
-    } catch (firstErr) {
-      const firstDetails = extractGeminiErrorDetails(firstErr);
-      if (firstDetails.status === 503) {
-        await new Promise((resolve) => setTimeout(resolve, 800));
+    const runPromise = (async () => {
+      let response;
+      try {
         response = await generateSummaryCall();
-      } else {
-        throw firstErr;
+      } catch (firstErr) {
+        const firstDetails = extractGeminiErrorDetails(firstErr);
+        if (firstDetails.status === 503) {
+          await new Promise((resolve) => setTimeout(resolve, 800));
+          response = await generateSummaryCall();
+        } else {
+          throw firstErr;
+        }
       }
+
+      const parsed = JSON.parse((response.text ?? '{}').trim()) as {
+        headline?: string;
+        sections?: Array<{ heading?: string; content?: string }>;
+      };
+
+      const cleanHeadline = typeof parsed.headline === 'string' ? parsed.headline.trim() : '';
+      const cleanSections = Array.isArray(parsed.sections)
+        ? parsed.sections
+            .map((sec) => ({
+              heading: typeof sec?.heading === 'string' && sec.heading.trim() ? sec.heading.trim() : undefined,
+              content: typeof sec?.content === 'string' ? sec.content.trim() : '',
+            }))
+            .filter((sec) => sec.content.length > 0)
+        : [];
+
+      if (!cleanHeadline && cleanSections.length === 0) {
+        throw new Error('Empty summary returned from AI model.');
+      }
+
+      const payload = {
+        headline: cleanHeadline || String(subject || '').trim(),
+        sections: cleanSections,
+      };
+      aiSummaryCache.set(cacheKey, payload);
+      return payload;
+    })();
+
+    aiSummaryInflight.set(cacheKey, runPromise);
+    try {
+      const result = await runPromise;
+      res.json(result);
+    } finally {
+      aiSummaryInflight.delete(cacheKey);
     }
-
-    const parsed = JSON.parse((response.text ?? '{}').trim()) as {
-      headline?: string;
-      sections?: Array<{ heading?: string; content?: string }>;
-    };
-
-    const cleanHeadline = typeof parsed.headline === 'string' ? parsed.headline.trim() : '';
-    const cleanSections = Array.isArray(parsed.sections)
-      ? parsed.sections
-          .map((sec) => ({
-            heading: typeof sec?.heading === 'string' && sec.heading.trim() ? sec.heading.trim() : undefined,
-            content: typeof sec?.content === 'string' ? sec.content.trim() : '',
-          }))
-          .filter((sec) => sec.content.length > 0)
-      : [];
-
-    if (!cleanHeadline && cleanSections.length === 0) {
-      throw new Error('Empty summary returned from AI model.');
-    }
-
-    res.json({
-      headline: cleanHeadline || subject.trim(),
-      sections: cleanSections,
-    });
   } catch (err) {
     console.error('Newsletter summarize error:', err);
     const details = extractGeminiErrorDetails(err);
@@ -3344,67 +3780,94 @@ async function synthesizeGeminiSpeech(params: {
     throw err;
   }
 
+  const cacheKey = hashShortKey(`${params.languageName}:${params.styleContext ?? ''}:${params.text}`);
+  const cached = ttsResponseCache.get(cacheKey);
+  if (cached) {
+    return cached;
+  }
+
+  const inflight = ttsInflightRequests.get(cacheKey);
+  if (inflight) {
+    return inflight;
+  }
+
   const ai = getGeminiTtsClient(apiKey);
 
   const style =
     params.styleContext ??
     `Warm, clear, natural ${params.languageName} voice assistant speaking calmly and clearly`;
 
-  try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-3.8-flash-lite-tts',
-      contents: [
-        {
-          role: 'user',
-          parts: [
+  const requestPromise = (async () => {
+    try {
+      const response = await withTimeout(
+        ai.models.generateContent({
+          model: 'gemini-3.8-flash-lite-tts',
+          contents: [
             {
-              text: params.text,
-              speechMetadata: { style },
+              role: 'user',
+              parts: [
+                {
+                  text: params.text,
+                  speechMetadata: { style },
+                },
+              ],
             },
           ],
-        },
-      ],
-      config: {
-        responseModalities: ['AUDIO'],
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: { voiceName: 'Kore' },
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Kore' },
+              },
+            },
           },
-        },
-      },
-    });
+        }),
+        20000,
+        'Gemini TTS'
+      );
 
-    const audioPart = response.candidates?.[0]?.content?.parts?.find(
-      (part) => part.inlineData?.data
-    );
-    const audioBase64 = audioPart?.inlineData?.data;
-    const mimeType = audioPart?.inlineData?.mimeType || 'audio/wav';
+      const audioPart = response.candidates?.[0]?.content?.parts?.find(
+        (part) => part.inlineData?.data
+      );
+      const audioBase64 = audioPart?.inlineData?.data;
+      const mimeType = audioPart?.inlineData?.mimeType || 'audio/wav';
 
-    if (!audioBase64) {
-      const err = new Error('No audio returned from TTS model.') as Error & { status?: number };
-      err.status = 502;
+      if (!audioBase64) {
+        const err = new Error('No audio returned from TTS model.') as Error & { status?: number };
+        err.status = 502;
+        throw err;
+      }
+
+      const payload = { audioBase64, mimeType };
+      ttsResponseCache.set(cacheKey, payload);
+      return payload;
+    } catch (err) {
+      const details = extractGeminiErrorDetails(err);
+      if (details.status === 429) {
+        const cooldownSec = Math.max(60, Math.min(details.retryAfterSeconds ?? 60, 3600));
+        ttsQuotaCooldownUntilMs = Date.now() + cooldownSec * 1000;
+        const wrapped = new Error(
+          `RESOURCE_EXHAUSTED: Please retry in ${details.retryAfterSeconds ?? cooldownSec}s.`
+        ) as Error & { status?: number };
+        wrapped.status = 429;
+        throw wrapped;
+      }
       throw err;
     }
+  })();
 
-    return { audioBase64, mimeType };
-  } catch (err) {
-    const details = extractGeminiErrorDetails(err);
-    if (details.status === 429) {
-      const cooldownSec = Math.max(60, Math.min(details.retryAfterSeconds ?? 60, 3600));
-      ttsQuotaCooldownUntilMs = Date.now() + cooldownSec * 1000;
-      const wrapped = new Error(
-        `RESOURCE_EXHAUSTED: Please retry in ${details.retryAfterSeconds ?? cooldownSec}s.`
-      ) as Error & { status?: number };
-      wrapped.status = 429;
-      throw wrapped;
-    }
-    throw err;
+  ttsInflightRequests.set(cacheKey, requestPromise);
+  try {
+    return await requestPromise;
+  } finally {
+    ttsInflightRequests.delete(cacheKey);
   }
 }
 
 app.post('/api/tts', async (req: Request, res: Response) => {
+  if (!enforceAiRateLimit(req, res, 'tts', 45)) return;
   try {
-    const { text, languageName = 'Hinglish' } = req.body as {
+    const { text, language, languageName } = req.body as {
       text?: string;
       language?: string;
       languageName?: string;
@@ -3415,11 +3878,12 @@ app.post('/api/tts', async (req: Request, res: Response) => {
       return;
     }
 
+    const safeLang = resolveAllowedLanguage(language, languageName);
     const trimmedText = text.trim().slice(0, 2500);
     const result = await synthesizeGeminiSpeech({
       text: trimmedText,
-      languageName,
-      styleContext: `Warm, clear, natural ${languageName} personal voice assistant speaking calmly and clearly`,
+      languageName: safeLang.name,
+      styleContext: `Warm, clear, natural ${safeLang.name} personal voice assistant speaking calmly and clearly`,
     });
     res.json(result);
   } catch (err) {
@@ -3439,8 +3903,9 @@ app.post('/api/tts', async (req: Request, res: Response) => {
 });
 
 app.post('/api/newsletter/tts', async (req: Request, res: Response) => {
+  if (!enforceAiRateLimit(req, res, 'nl_tts', 45)) return;
   try {
-    const { text, languageName = 'English' } = req.body as {
+    const { text, language, languageName } = req.body as {
       text?: string;
       language?: string;
       languageName?: string;
@@ -3451,11 +3916,12 @@ app.post('/api/newsletter/tts', async (req: Request, res: Response) => {
       return;
     }
 
+    const safeLang = resolveAllowedLanguage(language ?? 'en', languageName ?? 'English');
     const trimmedText = text.trim().slice(0, 2500);
     const result = await synthesizeGeminiSpeech({
       text: trimmedText,
-      languageName,
-      styleContext: `Warm, clear, natural ${languageName} audio narrator reading a newsletter calmly and articulately`,
+      languageName: safeLang.name,
+      styleContext: `Warm, clear, natural ${safeLang.name} audio narrator reading a newsletter calmly and articulately`,
     });
     res.json(result);
   } catch (err) {

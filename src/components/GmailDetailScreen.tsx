@@ -94,6 +94,26 @@ export const GmailDetailScreen: React.FC<GmailDetailScreenProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [email.id]);
 
+  useEffect(() => {
+    return () => {
+      audio.stop();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (!confirmDeleteOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !deleting) {
+        setConfirmDeleteOpen(false);
+        setDeleteError(null);
+        setInsufficientScopeAccountId(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [confirmDeleteOpen, deleting]);
+
   const handleBack = () => {
     audio.stop();
     onBack();
@@ -417,7 +437,7 @@ export const GmailDetailScreen: React.FC<GmailDetailScreenProps> = ({
                     onClick={() => audio.setPlaybackRate(audio.playbackRate - SPEECH_RATE_STEP)}
                     disabled={audio.playbackRate <= MIN_SPEECH_RATE}
                     aria-label="Decrease playback speed"
-                    className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-800"
+                    className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-800"
                   >
                     <Minus className="w-4 h-4" />
                   </button>
@@ -436,7 +456,7 @@ export const GmailDetailScreen: React.FC<GmailDetailScreenProps> = ({
                     onClick={() => audio.setPlaybackRate(audio.playbackRate + SPEECH_RATE_STEP)}
                     disabled={audio.playbackRate >= MAX_SPEECH_RATE}
                     aria-label="Increase playback speed"
-                    className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-800"
+                    className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-800"
                   >
                     <Plus className="w-4 h-4" />
                   </button>

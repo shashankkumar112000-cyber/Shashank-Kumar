@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ChevronRight,
   RotateCcw,
@@ -32,6 +32,15 @@ export const SpamMessagesScreen: React.FC<SpamMessagesScreenProps> = React.memo(
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
   const [pendingDeleteMsg, setPendingDeleteMsg] = useState<VaaniMessage | null>(null);
+
+  useEffect(() => {
+    if (!pendingDeleteMsg) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPendingDeleteMsg(null);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [pendingDeleteMsg]);
 
   const filtered = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -168,7 +177,7 @@ export const SpamMessagesScreen: React.FC<SpamMessagesScreenProps> = React.memo(
                   type="button"
                   onClick={() => onRestoreToMereMessages(message.id)}
                   data-testid={`restore-spam-btn-${message.id}`}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
                 >
                   <RotateCcw className="w-4 h-4" />
                   <span>Restore to Mere Messages</span>
@@ -178,7 +187,7 @@ export const SpamMessagesScreen: React.FC<SpamMessagesScreenProps> = React.memo(
                   type="button"
                   onClick={() => setPendingDeleteMsg(message)}
                   data-testid={`delete-spam-btn-${message.id}`}
-                  className="min-h-[40px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                  className="min-h-[44px] px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
                 >
                   <Trash2 className="w-4 h-4" />
                   <span>Delete Permanently</span>

@@ -98,7 +98,7 @@ export const OfferBoxScreen: React.FC<OfferBoxScreenProps> = React.memo(({
       yesterdayKey: getOffsetDateKey(1),
       weekStartKey: getOffsetDateKey(6),
     }),
-    [offers]
+    []
   );
 
   const hiddenOfferIdSet = useMemo(() => new Set(hiddenOfferIds), [hiddenOfferIds]);
@@ -390,7 +390,7 @@ export const OfferBoxScreen: React.FC<OfferBoxScreenProps> = React.memo(({
                         }}
                         aria-label={`Hide ${offer.brandName} offer`}
                         title="Hide offer"
-                        className="w-9 h-9 rounded-xl bg-slate-50 hover:bg-slate-200 border border-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center shrink-0 transition-colors"
+                        className="min-w-[44px] min-h-[44px] rounded-xl bg-slate-50 hover:bg-slate-200 border border-slate-200 text-slate-600 hover:text-slate-900 flex items-center justify-center shrink-0 transition-colors"
                       >
                         <X className="w-4 h-4" />
                       </button>

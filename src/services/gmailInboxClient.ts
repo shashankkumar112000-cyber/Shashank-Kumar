@@ -206,7 +206,7 @@ export async function classifyGmailEmailsBatch(
   emails: Array<
     Pick<
       GmailEmailItem,
-      'id' | 'senderName' | 'senderEmail' | 'subject' | 'snippet' | 'hasAttachments'
+      'id' | 'gmailMessageId' | 'senderName' | 'senderEmail' | 'subject' | 'snippet' | 'hasAttachments'
     >
   >
 ): Promise<Record<string, GmailEmailCategory>> {
@@ -220,6 +220,7 @@ export async function classifyGmailEmailsBatch(
       body: JSON.stringify({
         emails: emails.slice(0, 40).map((item) => ({
           id: item.id,
+          gmailMessageId: item.gmailMessageId,
           senderName: item.senderName,
           senderEmail: item.senderEmail,
           subject: item.subject,

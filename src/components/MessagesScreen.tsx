@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -22,7 +22,7 @@ import type {
   MessageHomeVisibilityState,
   VaaniMessage,
 } from '../types/vaani';
-import { speakText } from '../services/voiceService';
+import { speakText, stopSpeaking } from '../services/voiceService';
 
 interface MessagesScreenProps {
   messages: VaaniMessage[];
@@ -75,6 +75,11 @@ export const MessagesScreen: React.FC<MessagesScreenProps> = React.memo(({
   onToggleHomeVisibility,
   onOpenMessage,
 }) => {
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
   const [searchQuery, setSearchQuery] = useState('');
   const [visibilityFilter, setVisibilityFilter] =
     useState<MessageHomeVisibilityFilter>('all');

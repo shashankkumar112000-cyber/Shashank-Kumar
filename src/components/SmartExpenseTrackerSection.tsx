@@ -23,6 +23,7 @@ import {
   SUPPORTED_PAYMENT_APPS,
   type AndroidNotificationRuntimeStatus,
 } from '../services/androidNotificationBridge';
+import { getLocalTodayIso } from '../services/autopayRechargeParser';
 import { PaymentAppIcon } from './PaymentAppIcon';
 
 type AutoTxFilter = 'all' | 'received' | 'spent' | 'today' | 'week' | 'month';
@@ -89,14 +90,6 @@ function formatInr(amount: number): string {
   return `₹${Math.round(amount).toLocaleString('en-IN')}`;
 }
 
-function getLocalTodayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-}
-
 export const SmartExpenseTrackerSection: React.FC<SmartExpenseTrackerSectionProps> = ({
   state,
   runtimeStatus,
@@ -142,9 +135,11 @@ export const SmartExpenseTrackerSection: React.FC<SmartExpenseTrackerSectionProp
   }, [state.transactions]);
 
   const filteredTransactions = useMemo(() => {
-    const todayIso = getLocalTodayIso();
-    const nowMs = Date.now();
-    const weekAgoIso = new Date(nowMs - 7 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const now = new Date();
+    const todayIso = getLocalTodayIso(now);
+    const weekAgoIso = getLocalTodayIso(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() - 6)
+    );
     const currentMonthPrefix = todayIso.slice(0, 7);
 
     return state.transactions.filter((tx) => {
@@ -562,7 +557,7 @@ export const SmartExpenseTrackerSection: React.FC<SmartExpenseTrackerSectionProp
                                 onClick={() =>
                                   isEditing ? setEditingTxId(null) : startEditing(tx)
                                 }
-                                className="min-h-[36px] px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1"
+                                className="min-h-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1"
                               >
                                 <Edit3 className="w-3.5 h-3.5" />
                                 <span>{tx.needsConfirmation ? 'Confirm' : 'Edit'}</span>
@@ -571,7 +566,7 @@ export const SmartExpenseTrackerSection: React.FC<SmartExpenseTrackerSectionProp
                                 type="button"
                                 onClick={() => onDeleteTransaction(tx.id)}
                                 aria-label={`Delete transaction ${tx.counterparty}`}
-                                className="min-h-[36px] min-w-[36px] rounded-lg hover:bg-rose-50 text-rose-700 inline-flex items-center justify-center"
+                                className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-rose-50 text-rose-700 inline-flex items-center justify-center"
                               >
                                 <Trash2 className="w-4 h-4" />
                               </button>
@@ -646,14 +641,14 @@ export const SmartExpenseTrackerSection: React.FC<SmartExpenseTrackerSectionProp
                                 <button
                                   type="button"
                                   onClick={() => setEditingTxId(null)}
-                                  className="min-h-[38px] px-3.5 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700"
+                                  className="min-h-[44px] px-4 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700"
                                 >
                                   Cancel
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => saveEdit(tx)}
-                                  className="min-h-[38px] px-4 rounded-xl bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1"
+                                  className="min-h-[44px] px-4 rounded-xl bg-teal-700 text-white text-xs font-bold inline-flex items-center gap-1"
                                 >
                                   <Check className="w-3.5 h-3.5" />
                                   <span>Save Details</span>
@@ -718,14 +713,14 @@ export const SmartExpenseTrackerSection: React.FC<SmartExpenseTrackerSectionProp
                       <button
                         type="button"
                         onClick={() => (isEditing ? setEditingTxId(null) : startEditing(tx))}
-                        className="min-h-[38px] px-3 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-800"
+                        className="min-h-[44px] px-3.5 rounded-xl bg-white border border-slate-300 text-xs font-bold text-slate-800"
                       >
                         {tx.needsConfirmation ? 'Confirm' : 'Edit'}
                       </button>
                       <button
                         type="button"
                         onClick={() => onDeleteTransaction(tx.id)}
-                        className="min-h-[38px] px-3 rounded-xl bg-white border border-rose-200 text-xs font-bold text-rose-700"
+                        className="min-h-[44px] px-3.5 rounded-xl bg-white border border-rose-200 text-xs font-bold text-rose-700"
                       >
                         Delete
                       </button>
@@ -778,14 +773,14 @@ export const SmartExpenseTrackerSection: React.FC<SmartExpenseTrackerSectionProp
                           <button
                             type="button"
                             onClick={() => setEditingTxId(null)}
-                            className="min-h-[38px] px-3 rounded-xl bg-white border border-slate-300 text-xs font-semibold"
+                            className="min-h-[44px] px-4 rounded-xl bg-white border border-slate-300 text-xs font-semibold"
                           >
                             Cancel
                           </button>
                           <button
                             type="button"
                             onClick={() => saveEdit(tx)}
-                            className="min-h-[38px] px-4 rounded-xl bg-teal-700 text-white text-xs font-bold"
+                            className="min-h-[44px] px-4 rounded-xl bg-teal-700 text-white text-xs font-bold"
                           >
                             Save
                           </button>

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   BellRing,
@@ -113,6 +113,12 @@ export const AutoPayDashboard: React.FC<AutoPayDashboardProps> = ({
   const [scanText, setScanText] = useState('');
   const [scanStatus, setScanStatus] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
 
   const activeMandates = useMemo(
     () =>

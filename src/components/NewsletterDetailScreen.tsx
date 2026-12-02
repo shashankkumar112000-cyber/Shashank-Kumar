@@ -855,7 +855,7 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
                     onClick={() => handleSpeedChange(playbackRate - SPEECH_RATE_STEP)}
                     disabled={playbackRate <= MIN_SPEECH_RATE}
                     aria-label="Decrease playback speed"
-                    className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-800"
+                    className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-800"
                   >
                     <Minus className="w-4 h-4" />
                   </button>
@@ -874,7 +874,7 @@ export const NewsletterDetailScreen: React.FC<NewsletterDetailScreenProps> = ({
                     onClick={() => handleSpeedChange(playbackRate + SPEECH_RATE_STEP)}
                     disabled={playbackRate >= MAX_SPEECH_RATE}
                     aria-label="Increase playback speed"
-                    className="min-h-[36px] min-w-[36px] rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-800"
+                    className="min-h-[44px] min-w-[44px] rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 flex items-center justify-center text-slate-800"
                   >
                     <Plus className="w-4 h-4" />
                   </button>

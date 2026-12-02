@@ -73,7 +73,7 @@ export const FinanceHomeReminderCards: React.FC<FinanceHomeReminderCardsProps> =
               }}
               aria-label={`Dismiss ${rem.title} reminder`}
               title="Dismiss reminder from Home Screen"
-              className="absolute top-2.5 right-2.5 z-10 w-9 h-9 rounded-xl text-slate-500 hover:text-slate-900 hover:bg-white/80 flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
+              className="absolute top-2 right-2 z-10 min-w-[44px] min-h-[44px] rounded-xl text-slate-500 hover:text-slate-900 hover:bg-white/80 flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
             >
               <X className="w-4 h-4" />
             </button>
@@ -81,7 +81,7 @@ export const FinanceHomeReminderCards: React.FC<FinanceHomeReminderCardsProps> =
             <button
               type="button"
               onClick={() => onOpenFinanceTab(isAutoPay ? 'autopay' : 'recharge')}
-              className="w-full p-4 sm:px-5 sm:py-4 pr-12 text-left flex items-start gap-3.5 sm:gap-4 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
+              className="w-full p-4 sm:px-5 sm:py-4 pr-14 text-left flex items-start gap-3.5 sm:gap-4 rounded-2xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-teal-700"
             >
               <div
                 className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 mt-0.5 ${

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   CheckCircle2,
   ChevronDown,
@@ -48,6 +48,12 @@ export const RechargeDashboard: React.FC<RechargeDashboardProps> = ({
 
   const todayIso = getLocalTodayIso();
   const latestRecharge = recharges[0] ?? null;
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
 
   const spokenSummary = useMemo(
     () => buildRechargeSpokenSummary({ recharges, language }),

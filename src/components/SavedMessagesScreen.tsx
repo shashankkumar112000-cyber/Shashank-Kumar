@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Bookmark,
@@ -12,7 +12,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { LanguageCode, MessageCategory, VaaniMessage } from '../types/vaani';
-import { speakText } from '../services/voiceService';
+import { speakText, stopSpeaking } from '../services/voiceService';
 
 interface SavedMessagesScreenProps {
   messages: VaaniMessage[];
@@ -47,6 +47,12 @@ export const SavedMessagesScreen: React.FC<SavedMessagesScreenProps> = React.mem
   onOpenMereMessages,
 }) => {
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
 
   const getSummaryPreview = (msg: VaaniMessage) => {
     if (language === 'hi') return msg.simpleExplanation.hi;

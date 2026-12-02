@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import {
   AlertTriangle,
   ChevronRight,
@@ -6,7 +6,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { LanguageCode, VaaniMessage } from '../types/vaani';
-import { speakText } from '../services/voiceService';
+import { speakText, stopSpeaking } from '../services/voiceService';
 
 interface UpdatesScreenProps {
   messages: VaaniMessage[];
@@ -23,6 +23,12 @@ export const UpdatesScreen: React.FC<UpdatesScreenProps> = React.memo(({
   onOpenMessage,
   onAskFollowUp,
 }) => {
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
   const importantItems = useMemo(
     () =>
       messages.filter(

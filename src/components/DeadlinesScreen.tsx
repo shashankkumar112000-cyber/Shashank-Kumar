@@ -1,4 +1,4 @@
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo } from 'react';
 import {
   AlertCircle,
   Calendar,
@@ -9,7 +9,7 @@ import {
   Volume2,
 } from 'lucide-react';
 import type { DeadlineStatus, DeadlineTask, LanguageCode } from '../types/vaani';
-import { speakText } from '../services/voiceService';
+import { speakText, stopSpeaking } from '../services/voiceService';
 
 interface DeadlinesScreenProps {
   deadlines: DeadlineTask[];
@@ -38,6 +38,12 @@ export const DeadlinesScreen: React.FC<DeadlinesScreenProps> = React.memo(({
   onToggleComplete,
   onOpenMessage,
 }) => {
+  useEffect(() => {
+    return () => {
+      stopSpeaking();
+    };
+  }, []);
+
   const {
     completedCount,
     remainingCount,

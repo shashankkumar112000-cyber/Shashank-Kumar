@@ -137,7 +137,9 @@ function renderDomNode(
     styleAttr.includes('display:none') ||
     styleAttr.includes('display: none') ||
     styleAttr.includes('visibility:hidden') ||
-    styleAttr.includes('visibility: hidden')
+    styleAttr.includes('visibility: hidden') ||
+    /opacity\s*:\s*0(?:\.0+)?(?:\s*;|\s*$)/i.test(styleAttr) ||
+    /font-size\s*:\s*0(?:px|pt|em|rem)?(?:\s*;|\s*$)/i.test(styleAttr)
   ) {
     return null;
   }

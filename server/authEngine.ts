@@ -157,14 +157,16 @@ export function getAppBaseUrl(req?: Request): string {
     return envUrl.replace(/\/+$/, '');
   }
   if (req) {
-    const proto =
-      (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim() ||
+    const rawProto =
+      (req.headers['x-forwarded-proto'] as string | undefined)?.split(',')[0]?.trim().toLowerCase() ||
       (req.secure ? 'https' : 'http');
-    const host =
+    const proto = rawProto === 'https' ? 'https' : 'http';
+    const rawHost =
       (req.headers['x-forwarded-host'] as string | undefined)?.split(',')[0]?.trim() ||
-      req.get('host');
-    if (host) {
-      return `${proto}://${host}`;
+      req.get('host') ||
+      '';
+    if (rawHost && /^[a-zA-Z0-9.-]+(?::\d{1,5})?$/.test(rawHost)) {
+      return `${proto}://${rawHost}`;
     }
   }
   const port = Number(process.env.PORT) || 3000;
@@ -592,8 +594,22 @@ function escapeJsonForInlineScript(value: unknown): string {
     .replace(/&/g, '\\u0026');
 }
 
-export function renderOAuthPopupHtml(payload: Record<string, unknown>): string {
+export function renderOAuthPopupHtml(
+  payload: Record<string, unknown>,
+  targetOrigin?: string
+): string {
   const safeJson = escapeJsonForInlineScript(payload);
+  const resolvedOrigin = (() => {
+    if (targetOrigin) {
+      try {
+        return new URL(targetOrigin).origin;
+      } catch {
+        // fallback below
+      }
+    }
+    return '';
+  })();
+  const safeOriginJson = escapeJsonForInlineScript(resolvedOrigin);
   const title = payload.ok ? 'Google Account Connected' : 'Google Authentication';
   const heading = payload.ok
     ? 'Authentication Successful'
@@ -630,9 +646,10 @@ export function renderOAuthPopupHtml(payload: Record<string, unknown>): string {
   <script>
     (function() {
       var data = ${safeJson};
+      var targetOrigin = ${safeOriginJson} || window.location.origin;
       try {
-        if (window.opener && !window.opener.closed) {
-          window.opener.postMessage(data, '*');
+        if (window.opener && !window.opener.closed && targetOrigin) {
+          window.opener.postMessage(data, targetOrigin);
         }
       } catch (e) {}
       setTimeout(function() {
@@ -648,6 +665,7 @@ export async function processGoogleOAuthCallback(req: Request, res: Response): P
   const oauthError = typeof req.query.error === 'string' ? req.query.error : '';
   const state = typeof req.query.state === 'string' ? req.query.state : '';
   const code = typeof req.query.code === 'string' ? req.query.code : '';
+  const popupTargetOrigin = getAppBaseUrl(req);
 
   if (oauthError) {
     if (state) {
@@ -664,24 +682,30 @@ export async function processGoogleOAuthCallback(req: Request, res: Response): P
       detail: oauthError,
     });
     res.status(200).send(
-      renderOAuthPopupHtml({
-        type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
-        ok: false,
-        code: oauthError,
-        error: friendly,
-      })
+      renderOAuthPopupHtml(
+        {
+          type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
+          ok: false,
+          code: oauthError,
+          error: friendly,
+        },
+        popupTargetOrigin
+      )
     );
     return;
   }
 
   if (!state || !code) {
     res.status(400).send(
-      renderOAuthPopupHtml({
-        type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
-        ok: false,
-        code: 'missing_params',
-        error: 'Incomplete OAuth response from Google. Please try connecting again.',
-      })
+      renderOAuthPopupHtml(
+        {
+          type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
+          ok: false,
+          code: 'missing_params',
+          error: 'Incomplete OAuth response from Google. Please try connecting again.',
+        },
+        popupTargetOrigin
+      )
     );
     return;
   }
@@ -694,25 +718,39 @@ export async function processGoogleOAuthCallback(req: Request, res: Response): P
       detail: 'Invalid or expired OAuth state',
     });
     res.status(400).send(
-      renderOAuthPopupHtml({
-        type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
-        ok: false,
-        code: 'invalid_state',
-        error: 'Authentication session expired or invalid. Please close this window and try again.',
-      })
+      renderOAuthPopupHtml(
+        {
+          type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
+          ok: false,
+          code: 'invalid_state',
+          error: 'Authentication session expired or invalid. Please close this window and try again.',
+        },
+        popupTargetOrigin
+      )
     );
     return;
   }
 
+  const verifiedPopupOrigin = (() => {
+    try {
+      return new URL(pending.redirect_uri).origin;
+    } catch {
+      return popupTargetOrigin;
+    }
+  })();
+
   const creds = getGoogleOAuthCreds();
   if (!creds) {
     res.status(503).send(
-      renderOAuthPopupHtml({
-        type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
-        ok: false,
-        code: 'not_configured',
-        error: 'Google OAuth credentials are not configured on the server.',
-      })
+      renderOAuthPopupHtml(
+        {
+          type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
+          ok: false,
+          code: 'not_configured',
+          error: 'Google OAuth credentials are not configured on the server.',
+        },
+        verifiedPopupOrigin
+      )
     );
     return;
   }
@@ -751,14 +789,17 @@ export async function processGoogleOAuthCallback(req: Request, res: Response): P
         detail: errCode,
       });
       res.status(200).send(
-        renderOAuthPopupHtml({
-          type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
-          ok: false,
-          code: errCode,
-          error:
-            tokenData.error_description ||
-            'Could not exchange Google authorization code. Please try again.',
-        })
+        renderOAuthPopupHtml(
+          {
+            type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
+            ok: false,
+            code: errCode,
+            error:
+              tokenData.error_description ||
+              'Could not exchange Google authorization code. Please try again.',
+          },
+          verifiedPopupOrigin
+        )
       );
       return;
     }
@@ -780,13 +821,16 @@ export async function processGoogleOAuthCallback(req: Request, res: Response): P
         detail: 'gmail.readonly permission not granted',
       });
       res.status(200).send(
-        renderOAuthPopupHtml({
-          type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
-          ok: false,
-          code: 'scope_missing',
-          error:
-            'Read-Only Gmail permission was not checked on the Google consent screen. Please check the Gmail access box and try again.',
-        })
+        renderOAuthPopupHtml(
+          {
+            type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
+            ok: false,
+            code: 'scope_missing',
+            error:
+              'Read-Only Gmail permission was not checked on the Google consent screen. Please check the Gmail access box and try again.',
+          },
+          verifiedPopupOrigin
+        )
       );
       return;
     }
@@ -872,13 +916,16 @@ export async function processGoogleOAuthCallback(req: Request, res: Response): P
     });
 
     res.status(200).send(
-      renderOAuthPopupHtml({
-        type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
-        ok: true,
-        purpose: pending.purpose,
-        accountId: connectedAccount?.id ?? null,
-        email: profile.email,
-      })
+      renderOAuthPopupHtml(
+        {
+          type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
+          ok: true,
+          purpose: pending.purpose,
+          accountId: connectedAccount?.id ?? null,
+          email: profile.email,
+        },
+        verifiedPopupOrigin
+      )
     );
   } catch (err) {
     const msg =
@@ -890,12 +937,15 @@ export async function processGoogleOAuthCallback(req: Request, res: Response): P
       detail: msg.slice(0, 120),
     });
     res.status(200).send(
-      renderOAuthPopupHtml({
-        type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
-        ok: false,
-        code: 'oauth_error',
-        error: msg,
-      })
+      renderOAuthPopupHtml(
+        {
+          type: 'VAANISETU_GOOGLE_OAUTH_RESULT',
+          ok: false,
+          code: 'oauth_error',
+          error: msg,
+        },
+        verifiedPopupOrigin
+      )
     );
   }
 }

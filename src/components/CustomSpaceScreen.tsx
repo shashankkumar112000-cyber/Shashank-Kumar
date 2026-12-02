@@ -94,7 +94,12 @@ export const CustomSpaceScreen: React.FC<CustomSpaceScreenProps> = ({
     if (initialTrackerId && trackers.some((t) => t.id === initialTrackerId)) {
       setSelectedId(initialTrackerId);
       setIsFormOpen(false);
+      return;
     }
+    setSelectedId((prev) => {
+      if (prev && trackers.some((t) => t.id === prev)) return prev;
+      return trackers[0]?.id ?? null;
+    });
   }, [initialTrackerId, trackers]);
 
   useEffect(() => {

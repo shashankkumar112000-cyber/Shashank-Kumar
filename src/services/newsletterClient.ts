@@ -33,7 +33,12 @@ export async function fetchLiveGmailNewsletters(
   const scoped: NewsletterItem[] = [];
 
   for (const item of rawItems) {
-    const scopedId = source ? `nl-${source.id}-${item.id}` : item.id;
+    const rawId = item.id.startsWith('nl-') ? item.id.slice(3) : item.id;
+    const scopedId = source
+      ? item.id.startsWith(`nl-${source.id}-`)
+        ? item.id
+        : `nl-${source.id}-${rawId}`
+      : item.id;
     if (seenIds.has(scopedId)) continue;
     seenIds.add(scopedId);
     scoped.push({

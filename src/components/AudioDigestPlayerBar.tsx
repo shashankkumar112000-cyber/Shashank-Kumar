@@ -95,7 +95,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
             type="button"
             onClick={onStop}
             aria-label="Close audio bar"
-            className="min-h-[36px] min-w-[36px] rounded-xl hover:bg-slate-100 text-slate-500 flex items-center justify-center shrink-0"
+            className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-slate-100 text-slate-500 flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -106,7 +106,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
             <button
               type="button"
               onClick={onListenAllNow}
-              className="min-h-[38px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+              className="min-h-[44px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Listen to All</span>
@@ -115,7 +115,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
           <button
             type="button"
             onClick={onOpenSettings}
-            className="min-h-[38px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold whitespace-nowrap transition-colors"
+            className="min-h-[44px] px-3.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold whitespace-nowrap transition-colors"
           >
             Choose Features
           </button>
@@ -141,7 +141,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
             type="button"
             onClick={onStop}
             aria-label="Close audio player"
-            className="min-h-[36px] min-w-[36px] rounded-xl hover:bg-slate-100 text-slate-500 flex items-center justify-center shrink-0"
+            className="min-h-[44px] min-w-[44px] rounded-xl hover:bg-slate-100 text-slate-500 flex items-center justify-center shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
@@ -151,7 +151,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
             <button
               type="button"
               onClick={onRetry}
-              className="min-h-[36px] px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+              className="min-h-[44px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
             >
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Try Again</span>
@@ -221,7 +221,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
             <button
               type="button"
               onClick={onReadFullContent}
-              className="min-h-[34px] px-2.5 rounded-lg bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
+              className="min-h-[44px] px-3 rounded-xl bg-teal-50 hover:bg-teal-100 border border-teal-200 text-teal-900 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0 transition-colors"
             >
               <FileText className="w-3.5 h-3.5" />
               <span>Read Full</span>
@@ -237,7 +237,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
               onClick={onPrevious}
               disabled={currentIndex === 0}
               aria-label="Previous message"
-              className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:hover:bg-slate-100 text-slate-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+              className="min-h-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 disabled:hover:bg-slate-100 text-slate-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
             >
               <SkipBack className="w-3.5 h-3.5" />
               <span>Previous</span>
@@ -248,7 +248,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
                 type="button"
                 onClick={onPause}
                 aria-label="Pause playback"
-                className="min-h-[40px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                className="min-h-[44px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
                 <Pause className="w-3.5 h-3.5" />
                 <span>Pause</span>
@@ -258,7 +258,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
                 type="button"
                 onClick={onResume}
                 aria-label="Resume playback"
-                className="min-h-[40px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
+                className="min-h-[44px] px-3.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap transition-colors"
               >
                 <Play className="w-3.5 h-3.5" />
                 <span>Resume</span>
@@ -269,7 +269,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
               type="button"
               onClick={onNext}
               aria-label="Next message"
-              className="min-h-[40px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+              className="min-h-[44px] px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
             >
               <span>Next</span>
               <SkipForward className="w-3.5 h-3.5" />
@@ -280,7 +280,7 @@ export const AudioDigestPlayerBar: React.FC<AudioDigestPlayerBarProps> = ({
             type="button"
             onClick={onStop}
             aria-label="Stop playback"
-            className="min-h-[40px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
+            className="min-h-[44px] px-3 rounded-xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-800 text-xs font-bold inline-flex items-center gap-1 whitespace-nowrap transition-colors"
           >
             <Square className="w-3 h-3 fill-current" />
             <span>Stop</span>

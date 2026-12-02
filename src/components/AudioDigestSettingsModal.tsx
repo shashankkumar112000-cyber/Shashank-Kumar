@@ -59,10 +59,14 @@ export const AudioDigestSettingsModal: React.FC<AudioDigestSettingsModalProps> =
   const [draft, setDraft] = useState<AudioDigestPreferences>(preferences);
 
   useEffect(() => {
-    if (isOpen) {
-      setDraft(preferences);
-    }
-  }, [isOpen, preferences]);
+    if (!isOpen) return;
+    setDraft(preferences);
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, preferences, onClose]);
 
   const copy = getUiCopy(language);
 
