@@ -140,6 +140,7 @@ export async function startGoogleOAuthPopup(params: {
   rememberMe?: boolean;
   accountId?: string;
   loginHint?: string;
+  scopeMode?: 'readonly' | 'modify';
 }): Promise<GoogleOAuthPopupResult> {
   // Open popup synchronously inside user click handler to avoid popup blockers
   const width = 520;
@@ -173,6 +174,7 @@ export async function startGoogleOAuthPopup(params: {
   query.set('rememberMe', params.rememberMe === false ? 'false' : 'true');
   if (params.accountId) query.set('accountId', params.accountId);
   if (params.loginHint) query.set('loginHint', params.loginHint);
+  if (params.scopeMode === 'modify') query.set('scopeMode', 'modify');
 
   let authUrl = '';
   try {

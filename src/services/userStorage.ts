@@ -3,6 +3,7 @@ import type {
   AutoPayMandate,
   AutoPayNotificationSettings,
   ConnectedGmailAccount,
+  GmailEmailItem,
   HomeFeatureId,
   IngestedFinanceMessage,
   MobileRechargeRecord,
@@ -611,5 +612,60 @@ export function saveDeletedMessageIdsForUser(scope: string, ids: string[]): void
   saveBoundedIdList(DELETED_MESSAGES_PREFIX, scope, ids);
 }
 
+const SAVED_GMAIL_SNAPSHOTS_PREFIX = 'vaanisetu_saved_gmail_snapshots_v1';
 
+export function loadSavedGmailSnapshotsForUser(
+  scope: string
+): Record<string, GmailEmailItem> {
+  try {
+    const raw = window.localStorage.getItem(`${SAVED_GMAIL_SNAPSHOTS_PREFIX}::${scope}`);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const clean: Record<string, GmailEmailItem> = {};
+    for (const [key, val] of Object.entries(parsed)) {
+      if (
+        val &&
+        typeof val === 'object' &&
+        typeof (val as GmailEmailItem).id === 'string' &&
+        typeof (val as GmailEmailItem).subject === 'string'
+      ) {
+        clean[key] = val as GmailEmailItem;
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
 
+export function saveSavedGmailSnapshotsForUser(
+  scope: string,
+  snapshots: Record<string, GmailEmailItem>
+): void {
+  try {
+    const entries = Object.entries(snapshots).slice(0, 100);
+    const trimmed: Record<string, GmailEmailItem> = {};
+    for (const [key, item] of entries) {
+      trimmed[key] = {
+        ...item,
+        htmlBody:
+          item.htmlBody && item.htmlBody.length > 16000
+            ? item.htmlBody.slice(0, 16000)
+            : item.htmlBody,
+        textBody:
+          item.textBody && item.textBody.length > 12000
+            ? item.textBody.slice(0, 12000)
+            : item.textBody,
+      };
+    }
+    window.localStorage.setItem(
+      `${SAVED_GMAIL_SNAPSHOTS_PREFIX}::${scope}`,
+      JSON.stringify(trimmed)
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}

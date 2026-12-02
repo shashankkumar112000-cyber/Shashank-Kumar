@@ -6,6 +6,7 @@ import {
   CalendarClock,
   Check,
   IndianRupee,
+  Mail,
   MessageSquareText,
   Newspaper,
   Plus,
@@ -73,6 +74,13 @@ export const AudioDigestSettingsModal: React.FC<AudioDigestSettingsModalProps> =
         subtitle: 'Messages',
         icon: <MessageSquareText className="w-5 h-5 text-teal-700" />,
         iconBgClass: 'bg-teal-50 border-teal-200',
+      },
+      {
+        id: 'gmail',
+        title: 'Gmail',
+        subtitle: 'Recent inbox emails',
+        icon: <Mail className="w-5 h-5 text-rose-700" />,
+        iconBgClass: 'bg-rose-50 border-rose-200',
       },
       {
         id: 'ask_anything',

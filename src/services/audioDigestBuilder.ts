@@ -7,6 +7,7 @@ import type {
   CustomTracker,
   DeadlineTask,
   FinanceReminderRecord,
+  GmailEmailItem,
   HomeFeatureId,
   LanguageCode,
   MessageWatchAlert,
@@ -248,6 +249,7 @@ export interface BuildAudioDigestParams {
   autoPayMandates?: AutoPayMandate[];
   mobileRecharges?: MobileRechargeRecord[];
   financeReminders?: FinanceReminderRecord[];
+  gmailEmails?: GmailEmailItem[];
   overrideListeningMode?: 'new_only' | 'all';
 }
 
@@ -277,6 +279,7 @@ export function buildPersonalisedAudioDigest(
     autoPayMandates = [],
     mobileRecharges = [],
     financeReminders = [],
+    gmailEmails = [],
     overrideListeningMode,
   } = params;
 
@@ -293,6 +296,8 @@ export function buildPersonalisedAudioDigest(
     switch (featureId) {
       case 'messages':
         return copy.myMessages;
+      case 'gmail':
+        return 'Gmail';
       case 'ask_anything':
         return copy.askAnything;
       case 'updates':
@@ -513,6 +518,37 @@ export function buildPersonalisedAudioDigest(
           hasFullContent: isLong,
           isUrgentOrUnread: Boolean(msg.unread) || isHigh,
           navigateTarget: { screen: 'message-detail', messageId: msg.id },
+        });
+      });
+    }
+  }
+
+  // 4b. Gmail (Top recent inbox emails)
+  if (selectedIds.includes('gmail')) {
+    const recentEmails = [...gmailEmails]
+      .sort((a, b) => b.receivedAtMs - a.receivedAtMs)
+      .slice(0, 5);
+    if (recentEmails.length === 0) {
+      emptySectionNotices.push({
+        featureId: 'gmail',
+        label: 'Gmail',
+      });
+    } else {
+      recentEmails.forEach((em, idx) => {
+        rawItems.push({
+          id: `gm:${em.id}`,
+          dedupKey: `gm:${em.id}`,
+          featureId: 'gmail',
+          featureTitle: 'Gmail',
+          bucket: em.isUnread ? 'urgent_updates' : 'messages',
+          sortWeight: 30 + idx,
+          title: em.subject,
+          sourceLabel: 'Gmail',
+          summarySpeechText: `Email from ${em.senderName}. Subject: ${em.subject}. ${em.snippet}`,
+          fullSpeechText: em.textBody || em.snippet,
+          hasFullContent: Boolean(em.textBody && em.textBody.length > em.snippet.length + 60),
+          isUrgentOrUnread: em.isUnread,
+          navigateTarget: { screen: 'gmail' },
         });
       });
     }

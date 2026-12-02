@@ -11,6 +11,7 @@ import {
   IndianRupee,
   Keyboard,
   Link2,
+  Mail,
   MessageSquareText,
   Mic,
   Newspaper,
@@ -56,6 +57,8 @@ interface HomeScreenProps {
   watchReceivedCount: number;
   gmailMode: GmailConnectionMode;
   connectedGmailEmails: string[];
+  gmailEmailCount?: number;
+  gmailUnreadCount?: number;
   smsMode: SmsConnectionMode;
   pinnedMessage?: VaaniMessage;
   financeReminders: FinanceReminderRecord[];
@@ -72,6 +75,7 @@ interface HomeScreenProps {
   onNavigate: (
     screen:
       | 'messages'
+      | 'gmail'
       | 'saved-messages'
       | 'spam-messages'
       | 'updates'
@@ -100,6 +104,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   watchReceivedCount,
   gmailMode,
   connectedGmailEmails,
+  gmailEmailCount = 0,
+  gmailUnreadCount = 0,
   smsMode,
   pinnedMessage,
   financeReminders,
@@ -171,10 +177,10 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 
   const showMainGrid =
     isVisible('messages') ||
-    isVisible('ask_anything') ||
+    isVisible('gmail') ||
     isVisible('updates') ||
-    isVisible('deadlines');
-  const showAdditionalGrid = isVisible('money_summary') || isVisible('custom_space');
+    isVisible('ask_anything');
+  const showAdditionalGrid = isVisible('money_summary') || isVisible('deadlines');
   const showContentGrid = isVisible('newsletter_reader') || isVisible('offerbox');
   const showSavedSpamGrid = isVisible('saved_messages') || isVisible('spam_messages');
   const showWatchFamilyGrid = isVisible('message_watch') || isVisible('family_connect');
@@ -305,10 +311,14 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         onDismiss={onDismissFinanceReminder}
       />
 
-      {/* Four Main Accessible Cards */}
+      {/* Four Main Accessible Cards:
+          1. Mere Messages
+          2. Gmail (NEW)
+          3. Zaroori Updates
+          4. Kuch Bhi Poochhein */}
       {showMainGrid && (
         <section aria-label="Main features" className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          {/* Card 1: My Messages */}
+          {/* Card 1: Mere Messages */}
           {isVisible('messages') && (
             <div className="relative">
               {renderHideButton('messages', copy.myMessages)}
@@ -331,22 +341,32 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             </div>
           )}
 
-          {/* Card 2: Ask Anything */}
-          {isVisible('ask_anything') && (
+          {/* Card 2: Gmail (NEW — in existing position of Kuch Bhi Poochhein) */}
+          {isVisible('gmail') && (
             <div className="relative">
-              {renderHideButton('ask_anything', copy.askAnything)}
+              {renderHideButton('gmail', 'Gmail')}
               <button
                 type="button"
-                onClick={onStartVoice}
+                onClick={() => onNavigate('gmail')}
+                data-testid="home-card-gmail"
                 className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
               >
                 <div className="space-y-1.5">
-                  <div className="w-11 h-11 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-center">
-                    <Sparkles className="w-6 h-6 text-sky-700" />
+                  <div className="w-11 h-11 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center">
+                    <Mail className="w-6 h-6 text-rose-600" />
                   </div>
-                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.askAnything}</h2>
+                  <div className="pt-1">
+                    <h2 className="text-lg font-bold text-slate-900">Gmail</h2>
+                    {(gmailEmailCount > 0 || connectedGmailEmails.length > 0) && (
+                      <p className="text-xs font-semibold text-rose-800 tabular-nums">
+                        {gmailEmailCount > 0
+                          ? `${gmailEmailCount} emails${gmailUnreadCount > 0 ? ` · ${gmailUnreadCount} unread` : ''}`
+                          : `${connectedGmailEmails.length} connected`}
+                      </p>
+                    )}
+                  </div>
                   <p className="text-sm text-slate-600">
-                    Speak in Hindi, Hinglish or any Indian language
+                    Manage, save and listen to your emails in your preferred language.
                   </p>
                 </div>
                 <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
@@ -354,7 +374,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             </div>
           )}
 
-          {/* Card 3: Important Updates */}
+          {/* Card 3: Zaroori Updates */}
           {isVisible('updates') && (
             <div className="relative">
               {renderHideButton('updates', copy.importantUpdates)}
@@ -379,22 +399,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             </div>
           )}
 
-          {/* Card 4: Deadlines */}
-          {isVisible('deadlines') && (
+          {/* Card 4: Kuch Bhi Poochhein (moved to existing position of Aakhri Tareekh) */}
+          {isVisible('ask_anything') && (
             <div className="relative">
-              {renderHideButton('deadlines', copy.deadlines)}
+              {renderHideButton('ask_anything', copy.askAnything)}
               <button
                 type="button"
-                onClick={() => onNavigate('deadlines')}
+                onClick={onStartVoice}
                 className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
               >
                 <div className="space-y-1.5">
-                  <div className="w-11 h-11 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center">
-                    <CalendarClock className="w-6 h-6 text-rose-700" />
+                  <div className="w-11 h-11 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-center">
+                    <Sparkles className="w-6 h-6 text-sky-700" />
                   </div>
-                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.deadlines}</h2>
-                  <p className="text-sm text-slate-600 tabular-nums">
-                    {completedCount} completed · {remainingCount} remaining ({dueTodayCount} due today)
+                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.askAnything}</h2>
+                  <p className="text-sm text-slate-600">
+                    Speak in Hindi, Hinglish or any Indian language
                   </p>
                 </div>
                 <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
@@ -404,12 +424,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </section>
       )}
 
-      {/* Fifth & Sixth Feature Cards: Paisa Ka Hisaab & Apna Section Banayein */}
+      {/* Fifth & Sixth Feature Cards:
+          5. Paisa Ka Hisaab
+          6. Aakhri Tareekh (moved to existing position of Apna Section Banayein) */}
       {showAdditionalGrid && (
         <section
           aria-label="Additional features"
           className="grid grid-cols-1 sm:grid-cols-2 gap-4"
         >
+          {/* Card 5: Paisa Ka Hisaab */}
           {isVisible('money_summary') && (
             <div className="relative">
               {renderHideButton('money_summary', copy.moneySummary)}
@@ -433,24 +456,22 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             </div>
           )}
 
-          {/* Card 6: Apna Section Banayein / My Custom Space */}
-          {isVisible('custom_space') && (
+          {/* Card 6: Aakhri Tareekh */}
+          {isVisible('deadlines') && (
             <div className="relative">
-              {renderHideButton('custom_space', copy.customSpace)}
+              {renderHideButton('deadlines', copy.deadlines)}
               <button
                 type="button"
-                onClick={() => onOpenCustomTracker()}
+                onClick={() => onNavigate('deadlines')}
                 className="w-full h-full min-h-[124px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
               >
                 <div className="space-y-1.5">
-                  <div className="w-11 h-11 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center">
-                    <Plus className="w-6 h-6 text-teal-700" />
+                  <div className="w-11 h-11 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-center">
+                    <CalendarClock className="w-6 h-6 text-rose-700" />
                   </div>
-                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.customSpace}</h2>
+                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.deadlines}</h2>
                   <p className="text-sm text-slate-600 tabular-nums">
-                    {customTrackers.length > 0
-                      ? `${customTrackers.length} saved · Create or manage your tracker`
-                      : 'Health, business, study ya apni pasand ka tracker banayein'}
+                    {completedCount} completed · {remainingCount} remaining ({dueTodayCount} due today)
                   </p>
                 </div>
                 <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
@@ -686,7 +707,35 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </section>
       )}
 
-      {/* Sponsored Brand Showcase (monetization block after 7th feature card, before Connected Accounts & Privacy) */}
+      {/* Card 8: Apna Section Banayein (moved below Intezaar Wale Messages section) */}
+      {isVisible('custom_space') && (
+        <section aria-label="Apna Section Banayein">
+          <div className="relative">
+            {renderHideButton('custom_space', copy.customSpace)}
+            <button
+              type="button"
+              onClick={() => onOpenCustomTracker()}
+              data-testid="home-card-custom-space"
+              className="w-full min-h-[112px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+            >
+              <div className="space-y-1.5">
+                <div className="w-11 h-11 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center">
+                  <Plus className="w-6 h-6 text-teal-700" />
+                </div>
+                <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.customSpace}</h2>
+                <p className="text-sm text-slate-600 tabular-nums">
+                  {customTrackers.length > 0
+                    ? `${customTrackers.length} saved · Create or manage your tracker`
+                    : 'Health, business, study ya apni pasand ka tracker banayein'}
+                </p>
+              </div>
+              <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+            </button>
+          </div>
+        </section>
+      )}
+
+      {/* Sponsored Brand Showcase (monetization block before Connected Accounts & Privacy) */}
       <SponsoredBrandShowcase />
 
       {/* Saved Personalized Trackers on Home (shown when user creates trackers & not hidden) */}

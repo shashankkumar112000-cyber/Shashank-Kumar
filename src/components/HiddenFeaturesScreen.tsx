@@ -9,6 +9,7 @@ import {
   EyeOff,
   Home,
   IndianRupee,
+  Mail,
   MessageSquareText,
   Newspaper,
   Plus,
@@ -53,6 +54,13 @@ export const HiddenFeaturesScreen: React.FC<HiddenFeaturesScreenProps> = ({
       description: 'Read and listen to Banking, Bills, Health, and Government messages.',
       icon: <MessageSquareText className="w-6 h-6 text-teal-700" />,
       iconBgClass: 'bg-teal-50 border-teal-200',
+    },
+    gmail: {
+      id: 'gmail',
+      title: 'Gmail',
+      description: 'Manage, save and listen to your emails in your preferred language.',
+      icon: <Mail className="w-6 h-6 text-rose-700" />,
+      iconBgClass: 'bg-rose-50 border-rose-200',
     },
     ask_anything: {
       id: 'ask_anything',

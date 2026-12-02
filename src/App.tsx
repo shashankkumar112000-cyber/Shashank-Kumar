@@ -28,6 +28,8 @@ import type {
   DetectedNotificationTransaction,
   FinanceReminderRecord,
   GmailConnectionMode,
+  GmailEmailCategory,
+  GmailEmailItem,
   IncomingPaymentNotificationPayload,
   IngestedFinanceMessage,
   LanguageCode,
@@ -123,6 +125,7 @@ import {
   loadPinnedHomeMessageIdForUser,
   loadReadNewsletterIdsForUser,
   loadRestoredNonSpamIdsForUser,
+  loadSavedGmailSnapshotsForUser,
   loadSavedMessageIdsForUser,
   loadSmartExpenseStateForUser,
   loadStoredAutoPayMandatesForUser,
@@ -141,6 +144,7 @@ import {
   savePinnedHomeMessageIdForUser,
   saveReadNewsletterIdsForUser,
   saveRestoredNonSpamIdsForUser,
+  saveSavedGmailSnapshotsForUser,
   saveSavedMessageIdsForUser,
   saveSmartExpenseStateForUser,
   saveStoredAutoPayMandatesForUser,
@@ -212,6 +216,17 @@ import {
 import { HomeScreen } from './components/HomeScreen';
 import type { NewsletterDatePreset } from './components/NewsletterScreen';
 import { fetchLiveGmailNewsletters } from './services/newsletterClient';
+import {
+  GmailApiError,
+  classifyGmailEmailsBatch,
+  fetchBackendGmailEmailDetail,
+  fetchBackendGmailInbox,
+  fetchLiveGmailEmailDetail,
+  fetchLiveGmailInbox,
+  trashBackendGmailEmail,
+  trashLiveGmailEmail,
+} from './services/gmailInboxClient';
+import { buildDemoGmailEmails } from './data/demoGmail';
 import { extractOffersFromAuthorizedMessages } from './services/offerExtractor';
 import {
   AudioDigestPlayerBar,
@@ -334,6 +349,16 @@ const AudioDigestSettingsModal = lazy(() =>
     default: m.AudioDigestSettingsModal,
   }))
 );
+const GmailScreen = lazy(() =>
+  import('./components/GmailScreen').then((m) => ({
+    default: m.GmailScreen,
+  }))
+);
+const GmailDetailScreen = lazy(() =>
+  import('./components/GmailDetailScreen').then((m) => ({
+    default: m.GmailDetailScreen,
+  }))
+);
 
 let cachedDemoNewslettersPromise: Promise<NewsletterItem[]> | null = null;
 function loadDemoNewslettersLazy(): Promise<NewsletterItem[]> {
@@ -436,6 +461,20 @@ export default function App() {
   const [liveGmailMessagesByAccount, setLiveGmailMessagesByAccount] = useState<
     Record<string, VaaniMessage[]>
   >({});
+  const [gmailInboxByAccount, setGmailInboxByAccount] = useState<
+    Record<
+      string,
+      {
+        emails: GmailEmailItem[];
+        nextPageToken: string | null;
+        loading: boolean;
+        loadingMore: boolean;
+        error: string | null;
+      }
+    >
+  >({});
+  const [selectedGmailAccountFilter, setSelectedGmailAccountFilter] = useState<'all' | string>('all');
+  const [demoGmailEmails, setDemoGmailEmails] = useState<GmailEmailItem[]>([]);
   const [smsMode, setSmsMode] = useState<SmsConnectionMode>('demo_simulated');
 
   const connectedGmailEmails = useMemo(
@@ -449,6 +488,16 @@ export default function App() {
       : gmailDemoSimulated
         ? 'demo_simulated'
         : 'disconnected';
+
+  useEffect(() => {
+    if (gmailDemoSimulated && gmailAccounts.length === 0) {
+      setDemoGmailEmails((prev) =>
+        prev.length > 0 ? prev : buildDemoGmailEmails('demo.user@gmail.com')
+      );
+    } else if (!gmailDemoSimulated) {
+      setDemoGmailEmails([]);
+    }
+  }, [gmailDemoSimulated, gmailAccounts.length]);
 
   const liveGmailMessages = useMemo(() => {
     const all: VaaniMessage[] = [];
@@ -816,6 +865,12 @@ export default function App() {
         )
       );
 
+      void syncGmailInboxForAccount({
+        id: account.id,
+        email: account.email,
+        slotName: DEFAULT_FIREBASE_APP_NAME,
+      });
+
       return { messageCount: msgs.length, newsletterCount: newsletters.length };
     } catch (err) {
       const isAuthErr =
@@ -868,6 +923,8 @@ export default function App() {
         prev.map((acc) => (acc.id === accountId ? { ...res.account, isLoading: false } : acc))
       );
 
+      void syncGmailInboxForAccount(res.account);
+
       return {
         messageCount: res.messages.length,
         newsletterCount: res.newsletters.length,
@@ -909,6 +966,134 @@ export default function App() {
     }
   };
 
+  const applyAiCategoriesToInboxAccount = useCallback(
+    (accountId: string, batch: GmailEmailItem[]) => {
+      if (batch.length === 0) return;
+      void classifyGmailEmailsBatch(batch).then((aiCategories) => {
+        const entries = Object.entries(aiCategories);
+        if (entries.length === 0) return;
+        const map = new Map<string, GmailEmailCategory>(entries as Array<[string, GmailEmailCategory]>);
+        setGmailInboxByAccount((prev) => {
+          const curr = prev[accountId];
+          if (!curr) return prev;
+          return {
+            ...prev,
+            [accountId]: {
+              ...curr,
+              emails: curr.emails.map((em) => {
+                const aiCat = map.get(em.id);
+                return aiCat ? { ...em, category: aiCat } : em;
+              }),
+            },
+          };
+        });
+      });
+    },
+    []
+  );
+
+  const syncGmailInboxForAccount = useCallback(
+    async (
+      account: { id: string; email: string; slotName: string },
+      options?: { pageToken?: string | null; q?: string; append?: boolean }
+    ) => {
+      const append = Boolean(options?.append);
+      setGmailInboxByAccount((prev) => {
+        const curr = prev[account.id] ?? {
+          emails: [],
+          nextPageToken: null,
+          loading: false,
+          loadingMore: false,
+          error: null,
+        };
+        return {
+          ...prev,
+          [account.id]: {
+            ...curr,
+            loading: !append,
+            loadingMore: append,
+            error: null,
+          },
+        };
+      });
+
+      try {
+        let pageResult;
+        if (account.slotName === 'oauth_backend') {
+          pageResult = await fetchBackendGmailInbox(account.id, {
+            pageToken: options?.pageToken,
+            maxResults: 30,
+            q: options?.q,
+          });
+        } else {
+          const token = getAccountAccessToken(account.id);
+          if (!token) {
+            throw new GmailApiError(
+              'Google session expired for this Gmail account. Please reconnect.',
+              401,
+              'SESSION_EXPIRED'
+            );
+          }
+          pageResult = await fetchLiveGmailInbox(token, {
+            pageToken: options?.pageToken,
+            maxResults: 30,
+            q: options?.q,
+            sourceAccount: { id: account.id, email: account.email },
+          });
+        }
+
+        setGmailInboxByAccount((prev) => {
+          const curr = prev[account.id]?.emails ?? [];
+          const merged = append ? [...curr, ...pageResult.emails] : pageResult.emails;
+          const deduped: GmailEmailItem[] = [];
+          const seen = new Set<string>();
+          for (const item of merged) {
+            if (seen.has(item.id)) continue;
+            seen.add(item.id);
+            deduped.push(item);
+          }
+          deduped.sort((a, b) => b.receivedAtMs - a.receivedAtMs);
+          return {
+            ...prev,
+            [account.id]: {
+              emails: deduped,
+              nextPageToken: pageResult.nextPageToken ?? null,
+              loading: false,
+              loadingMore: false,
+              error: null,
+            },
+          };
+        });
+
+        applyAiCategoriesToInboxAccount(account.id, pageResult.emails);
+      } catch (err) {
+        const message =
+          err instanceof Error
+            ? err.message
+            : 'Unable to fetch emails from this Gmail account.';
+        setGmailInboxByAccount((prev) => {
+          const curr = prev[account.id] ?? {
+            emails: [],
+            nextPageToken: null,
+            loading: false,
+            loadingMore: false,
+            error: null,
+          };
+          return {
+            ...prev,
+            [account.id]: {
+              ...curr,
+              loading: false,
+              loadingMore: false,
+              error: message,
+            },
+          };
+        });
+      }
+    },
+    [applyAiCategoriesToInboxAccount]
+  );
+
   // Per-user storage scope for Hidden Features & Smart Expense Tracking
   const [userScope, setUserScope] = useState<string>('guest');
   const userScopeRef = useRef<string>('guest');
@@ -923,6 +1108,7 @@ export default function App() {
     setReadNewsletterIds(loadReadNewsletterIdsForUser(nextScope));
     setPinnedHomeMessageId(loadPinnedHomeMessageIdForUser(nextScope));
     setSavedMessageIds(loadSavedMessageIdsForUser(nextScope));
+    setSavedGmailSnapshots(loadSavedGmailSnapshotsForUser(nextScope));
     setManualSpamMessageIds(loadManualSpamIdsForUser(nextScope));
     setRestoredNonSpamMessageIds(loadRestoredNonSpamIdsForUser(nextScope));
     setDeletedMessageIds(loadDeletedMessageIdsForUser(nextScope));
@@ -956,6 +1142,9 @@ export default function App() {
   const [savedMessageIds, setSavedMessageIds] = useState<string[]>(() =>
     loadSavedMessageIdsForUser('guest')
   );
+  const [savedGmailSnapshots, setSavedGmailSnapshots] = useState<
+    Record<string, GmailEmailItem>
+  >(() => loadSavedGmailSnapshotsForUser('guest'));
   const [manualSpamMessageIds, setManualSpamMessageIds] = useState<string[]>(() =>
     loadManualSpamIdsForUser('guest')
   );
@@ -2626,6 +2815,97 @@ export default function App() {
     [mereMessages, savedIdSet]
   );
 
+  const combinedGmailEmails = useMemo(() => {
+    const merged: GmailEmailItem[] = [];
+    const seen = new Set<string>();
+
+    if (gmailMode === 'oauth_live') {
+      for (const acc of gmailAccounts) {
+        const list = gmailInboxByAccount[acc.id]?.emails ?? [];
+        for (const em of list) {
+          if (!seen.has(em.id)) {
+            seen.add(em.id);
+            merged.push(em);
+          }
+        }
+      }
+      const activeAccIds = new Set(gmailAccounts.map((a) => a.id));
+      for (const id of savedMessageIds) {
+        const snap = savedGmailSnapshots[id];
+        if (snap && !snap.isDemo && activeAccIds.has(snap.accountId) && !seen.has(snap.id)) {
+          seen.add(snap.id);
+          merged.push(snap);
+        }
+      }
+    } else if (gmailMode === 'demo_simulated') {
+      for (const em of demoGmailEmails) {
+        if (!seen.has(em.id)) {
+          seen.add(em.id);
+          merged.push(em);
+        }
+      }
+      for (const id of savedMessageIds) {
+        const snap = savedGmailSnapshots[id];
+        if (snap && snap.isDemo && !seen.has(snap.id)) {
+          seen.add(snap.id);
+          merged.push(snap);
+        }
+      }
+    }
+
+    return merged.sort((a, b) => b.receivedAtMs - a.receivedAtMs);
+  }, [
+    gmailMode,
+    gmailAccounts,
+    gmailInboxByAccount,
+    demoGmailEmails,
+    savedMessageIds,
+    savedGmailSnapshots,
+  ]);
+
+  const gmailUnreadCount = useMemo(
+    () => combinedGmailEmails.filter((em) => em.isUnread).length,
+    [combinedGmailEmails]
+  );
+
+  const { gmailSyncLoading, gmailLoadingMore, gmailHasMorePages, gmailSyncError } =
+    useMemo(() => {
+      if (gmailMode !== 'oauth_live') {
+        return {
+          gmailSyncLoading: false,
+          gmailLoadingMore: false,
+          gmailHasMorePages: false,
+          gmailSyncError: null as string | null,
+        };
+      }
+      const targetAccounts =
+        selectedGmailAccountFilter === 'all'
+          ? gmailAccounts
+          : gmailAccounts.filter((a) => a.id === selectedGmailAccountFilter);
+
+      let loading = false;
+      let loadingMore = false;
+      let hasMore = false;
+      let error: string | null = null;
+
+      for (const acc of targetAccounts) {
+        const box = gmailInboxByAccount[acc.id];
+        if (acc.isLoading || box?.loading) loading = true;
+        if (box?.loadingMore) loadingMore = true;
+        if (box?.nextPageToken) hasMore = true;
+        if (!error && (box?.error || acc.error)) {
+          error = box?.error || acc.error || null;
+        }
+      }
+
+      return {
+        gmailSyncLoading: loading,
+        gmailLoadingMore: loadingMore,
+        gmailHasMorePages: hasMore,
+        gmailSyncError: error,
+      };
+    }, [gmailMode, gmailAccounts, gmailInboxByAccount, selectedGmailAccountFilter]);
+
   const paymentTransactions = useMemo(
     () => extractPaymentTransactions(mereMessages, smsMode),
     [mereMessages, smsMode]
@@ -2828,6 +3108,34 @@ export default function App() {
     [showToast]
   );
 
+  const handleToggleSaveGmailEmail = useCallback(
+    (email: GmailEmailItem) => {
+      const scope = userScopeRef.current;
+      let added = false;
+      setSavedMessageIds((prev) => {
+        const exists = prev.includes(email.id);
+        added = !exists;
+        const next = exists
+          ? prev.filter((id) => id !== email.id)
+          : [email.id, ...prev].slice(0, 500);
+        saveSavedMessageIdsForUser(scope, next);
+        return next;
+      });
+      setSavedGmailSnapshots((prev) => {
+        const next = { ...prev };
+        if (added) {
+          next[email.id] = email;
+        } else {
+          delete next[email.id];
+        }
+        saveSavedGmailSnapshotsForUser(scope, next);
+        return next;
+      });
+      showToast(added ? 'Email saved.' : 'Email removed from saved.');
+    },
+    [showToast]
+  );
+
   const handleMarkAsSpam = useCallback(
     (messageId: string) => {
       const scope = userScopeRef.current;
@@ -2982,6 +3290,7 @@ export default function App() {
       autoPayMandates,
       mobileRecharges,
       financeReminders,
+      gmailEmails: combinedGmailEmails,
       overrideListeningMode: overrideMode,
     });
 
@@ -3104,7 +3413,9 @@ export default function App() {
         top.newsletterId === entry.newsletterId &&
         top.offerId === entry.offerId &&
         top.moneyTab === entry.moneyTab &&
-        top.sponsoredBrandId === entry.sponsoredBrandId
+        top.sponsoredBrandId === entry.sponsoredBrandId &&
+        top.gmailEmailId === entry.gmailEmailId &&
+        top.gmailAccountId === entry.gmailAccountId
       ) {
         return prev;
       }
@@ -3194,6 +3505,7 @@ export default function App() {
     (
       target:
         | 'messages'
+        | 'gmail'
         | 'saved-messages'
         | 'spam-messages'
         | 'updates'
@@ -3426,6 +3738,14 @@ export default function App() {
         backendIds.forEach((id) => delete next[id]);
         return next;
       });
+      setGmailInboxByAccount((prev) => {
+        const next = { ...prev };
+        backendIds.forEach((id) => delete next[id]);
+        return next;
+      });
+      setSelectedGmailAccountFilter((curr) =>
+        curr !== 'all' && backendIds.has(curr) ? 'all' : curr
+      );
       setLiveNewslettersByAccount((prev) => {
         const next = { ...prev };
         backendIds.forEach((id) => delete next[id]);
@@ -3648,6 +3968,12 @@ export default function App() {
       delete next[accountId];
       return next;
     });
+    setGmailInboxByAccount((prev) => {
+      const next = { ...prev };
+      delete next[accountId];
+      return next;
+    });
+    setSelectedGmailAccountFilter((curr) => (curr === accountId ? 'all' : curr));
     setLiveNewslettersByAccount((prev) => {
       const next = { ...prev };
       delete next[accountId];
@@ -3795,6 +4121,262 @@ export default function App() {
     }
   };
 
+  const handleRefreshGmailInbox = async () => {
+    if (gmailMode === 'demo_simulated') {
+      setDemoGmailEmails(buildDemoGmailEmails('demo.user@gmail.com'));
+      showToast('Demo Gmail refreshed');
+      return;
+    }
+    const accounts =
+      selectedGmailAccountFilter === 'all'
+        ? gmailAccountsRef.current
+        : gmailAccountsRef.current.filter((a) => a.id === selectedGmailAccountFilter);
+    if (accounts.length === 0) return;
+
+    await Promise.allSettled(accounts.map((acc) => syncGmailInboxForAccount(acc)));
+    showToast('Gmail inbox synced');
+  };
+
+  const handleLoadMoreGmailInbox = async () => {
+    if (gmailMode !== 'oauth_live') return;
+    const accounts =
+      selectedGmailAccountFilter === 'all'
+        ? gmailAccountsRef.current
+        : gmailAccountsRef.current.filter((a) => a.id === selectedGmailAccountFilter);
+    const targets = accounts.filter((acc) => Boolean(gmailInboxByAccount[acc.id]?.nextPageToken));
+    if (targets.length === 0) return;
+
+    await Promise.allSettled(
+      targets.map((acc) =>
+        syncGmailInboxForAccount(acc, {
+          pageToken: gmailInboxByAccount[acc.id]?.nextPageToken ?? null,
+          append: true,
+        })
+      )
+    );
+  };
+
+  const handleSearchGmailServer = async (query: string) => {
+    const trimmed = query.trim();
+    if (!trimmed || gmailMode !== 'oauth_live') return;
+    const accounts =
+      selectedGmailAccountFilter === 'all'
+        ? gmailAccountsRef.current
+        : gmailAccountsRef.current.filter((a) => a.id === selectedGmailAccountFilter);
+    if (accounts.length === 0) return;
+
+    await Promise.allSettled(
+      accounts.map((acc) =>
+        syncGmailInboxForAccount(acc, {
+          q: trimmed,
+          append: true,
+        })
+      )
+    );
+  };
+
+  const handleOpenGmailEmail = (email: GmailEmailItem) => {
+    pushScreen({
+      screen: 'gmail-detail',
+      gmailEmailId: email.id,
+      gmailAccountId: email.accountId,
+    });
+    if (email.isDemo || email.htmlBody || email.textBody) return;
+
+    const targetAccount = gmailAccountsRef.current.find((a) => a.id === email.accountId);
+    if (!targetAccount) return;
+
+    void (async () => {
+      try {
+        let fullEmail: GmailEmailItem | null = null;
+        if (targetAccount.slotName === 'oauth_backend') {
+          fullEmail = await fetchBackendGmailEmailDetail(targetAccount.id, email.id);
+        } else {
+          const token = getAccountAccessToken(targetAccount.id);
+          if (!token) return;
+          fullEmail = await fetchLiveGmailEmailDetail(token, email.id, {
+            id: targetAccount.id,
+            email: targetAccount.email,
+          });
+        }
+        if (!fullEmail) return;
+        setGmailInboxByAccount((prev) => {
+          const curr = prev[targetAccount.id];
+          if (!curr) {
+            return {
+              ...prev,
+              [targetAccount.id]: {
+                emails: [fullEmail!],
+                nextPageToken: null,
+                loading: false,
+                loadingMore: false,
+                error: null,
+              },
+            };
+          }
+          const exists = curr.emails.some((item) => item.id === fullEmail!.id);
+          return {
+            ...prev,
+            [targetAccount.id]: {
+              ...curr,
+              emails: exists
+                ? curr.emails.map((item) => (item.id === fullEmail!.id ? fullEmail! : item))
+                : [fullEmail!, ...curr.emails],
+            },
+          };
+        });
+        setSavedGmailSnapshots((prev) => {
+          if (!prev[fullEmail!.id]) return prev;
+          const next = { ...prev, [fullEmail!.id]: fullEmail! };
+          saveSavedGmailSnapshotsForUser(userScopeRef.current, next);
+          return next;
+        });
+      } catch {
+        // Keep existing preview snippet if full email fetch fails
+      }
+    })();
+  };
+
+  const handleDeleteGmailEmail = async (
+    email: GmailEmailItem
+  ): Promise<{ ok: boolean; insufficientScope?: boolean; accountId?: string; error?: string }> => {
+    const scope = userScopeRef.current;
+
+    const removeEmailFromLocalState = () => {
+      if (email.isDemo) {
+        setDemoGmailEmails((prev) => prev.filter((item) => item.id !== email.id));
+      } else {
+        setGmailInboxByAccount((prev) => {
+          const curr = prev[email.accountId];
+          if (!curr) return prev;
+          return {
+            ...prev,
+            [email.accountId]: {
+              ...curr,
+              emails: curr.emails.filter((item) => item.id !== email.id),
+            },
+          };
+        });
+      }
+
+      setSavedMessageIds((prev) => {
+        if (!prev.includes(email.id)) return prev;
+        const next = prev.filter((id) => id !== email.id);
+        saveSavedMessageIdsForUser(scope, next);
+        return next;
+      });
+
+      setSavedGmailSnapshots((prev) => {
+        if (!prev[email.id]) return prev;
+        const next = { ...prev };
+        delete next[email.id];
+        saveSavedGmailSnapshotsForUser(scope, next);
+        return next;
+      });
+    };
+
+    if (email.isDemo) {
+      removeEmailFromLocalState();
+      showToast('Email deleted');
+      if (currentScreen === 'gmail-detail') {
+        goBack();
+      }
+      return { ok: true };
+    }
+
+    const targetAccount = gmailAccountsRef.current.find((a) => a.id === email.accountId);
+    if (!targetAccount) {
+      return {
+        ok: false,
+        error: 'Connected Gmail account not found for this email.',
+      };
+    }
+
+    try {
+      if (targetAccount.slotName === 'oauth_backend') {
+        await trashBackendGmailEmail(targetAccount.id, email.id);
+      } else {
+        const token = getAccountAccessToken(targetAccount.id);
+        if (!token) {
+          return {
+            ok: false,
+            accountId: targetAccount.id,
+            error:
+              'Google session expired. Please reconnect this Gmail account to delete emails.',
+          };
+        }
+        await trashLiveGmailEmail(token, email.id);
+      }
+
+      removeEmailFromLocalState();
+      showToast('Email moved to Trash');
+      if (currentScreen === 'gmail-detail') {
+        goBack();
+      }
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof GmailApiError && err.code === 'INSUFFICIENT_SCOPE') {
+        return {
+          ok: false,
+          insufficientScope: true,
+          accountId: targetAccount.id,
+          error: err.message,
+        };
+      }
+      return {
+        ok: false,
+        accountId: targetAccount.id,
+        error: err instanceof Error ? err.message : 'Unable to delete this email right now.',
+      };
+    }
+  };
+
+  const handleGrantGmailDeletePermission = async (accountId: string): Promise<void> => {
+    const target = gmailAccountsRef.current.find((a) => a.id === accountId);
+    if (!target) return;
+
+    if (target.slotName === 'oauth_backend') {
+      await startGoogleOAuthPopup({
+        purpose: 'reconnect_gmail',
+        rememberMe,
+        accountId: target.id,
+        loginHint: target.email,
+        scopeMode: 'modify',
+      });
+      await refreshFromBackendSession(target.id);
+      setGmailAccounts((prev) =>
+        prev.map((acc) => (acc.id === target.id ? { ...acc, canModifyGmail: true } : acc))
+      );
+      showToast(`Delete permission enabled for ${target.email}`);
+      return;
+    }
+
+    const res = await connectGmailAccountOAuth({
+      slotName: target.slotName,
+      loginHint: target.email,
+      scopeMode: 'modify',
+    });
+    setAccountAccessToken(target.id, res.accessToken);
+    setGmailAccounts((prev) =>
+      prev.map((acc) => (acc.id === target.id ? { ...acc, canModifyGmail: true } : acc))
+    );
+    await syncGmailInboxForAccount({
+      id: target.id,
+      email: res.email,
+      slotName: target.slotName,
+    });
+    showToast(`Delete permission enabled for ${res.email}`);
+  };
+
+  useEffect(() => {
+    if (currentScreen !== 'gmail' || gmailMode !== 'oauth_live') return;
+    for (const acc of gmailAccounts) {
+      if (!gmailInboxByAccount[acc.id]) {
+        void syncGmailInboxForAccount(acc);
+      }
+    }
+  }, [currentScreen, gmailMode, gmailAccounts, gmailInboxByAccount, syncGmailInboxForAccount]);
+
   const copy = useMemo(() => getUiCopy(language), [language]);
   const langMeta = useMemo(
     () => SUPPORTED_LANGUAGES.find((l) => l.code === language),
@@ -3817,6 +4399,10 @@ export default function App() {
         return 'VaaniSetu';
       case 'messages':
         return copy.myMessages;
+      case 'gmail':
+        return 'Gmail';
+      case 'gmail-detail':
+        return 'Email Details';
       case 'saved-messages':
         return 'Saved Messages';
       case 'spam-messages':
@@ -3878,6 +4464,11 @@ export default function App() {
 
   const selectedOffer = currentEntry.offerId
     ? combinedOffers.find((o) => o.id === currentEntry.offerId)
+    : undefined;
+
+  const selectedGmailEmail = currentEntry.gmailEmailId
+    ? (combinedGmailEmails.find((em) => em.id === currentEntry.gmailEmailId) ??
+      savedGmailSnapshots[currentEntry.gmailEmailId])
     : undefined;
 
   const selectedConversation = currentEntry.conversationId
@@ -4192,6 +4783,8 @@ export default function App() {
               watchReceivedCount={watchReceivedCount}
               gmailMode={gmailMode}
               connectedGmailEmails={connectedGmailEmails}
+              gmailEmailCount={combinedGmailEmails.length}
+              gmailUnreadCount={gmailUnreadCount}
               smsMode={smsMode}
               pinnedMessage={pinnedHomeMessage}
               financeReminders={financeReminders}
@@ -4227,6 +4820,63 @@ export default function App() {
               onOpenMessage={(messageId) =>
                 pushScreen({ screen: 'message-detail', messageId })
               }
+            />
+          )}
+
+          {currentScreen === 'gmail' && (
+            <GmailScreen
+              emails={combinedGmailEmails}
+              savedEmailIds={savedIdSet}
+              connectedAccounts={gmailAccounts}
+              gmailMode={gmailMode}
+              selectedAccountFilter={selectedGmailAccountFilter}
+              onSelectAccountFilter={setSelectedGmailAccountFilter}
+              isSyncing={gmailSyncLoading}
+              syncError={gmailSyncError}
+              hasMorePages={gmailHasMorePages}
+              isLoadingMore={gmailLoadingMore}
+              language={language}
+              speechRate={speechRate}
+              onChangeLanguage={setLanguage}
+              onRefresh={() => {
+                void handleRefreshGmailInbox();
+              }}
+              onLoadMore={() => {
+                void handleLoadMoreGmailInbox();
+              }}
+              onSearchServer={(query) => {
+                void handleSearchGmailServer(query);
+              }}
+              onConnectGmail={() => {
+                if (authConfig && !authConfig.googleOAuthConfigured) {
+                  pushScreen({ screen: 'accounts' });
+                  return;
+                }
+                void handleConnectNewGmail();
+              }}
+              onEnableDemoGmail={() => {
+                setGmailDemoSimulated(true);
+                showToast('Demo Gmail preview enabled');
+              }}
+              onManageAccounts={() => pushScreen({ screen: 'accounts' })}
+              onOpenEmail={handleOpenGmailEmail}
+              onToggleSaveEmail={handleToggleSaveGmailEmail}
+              onDeleteEmail={handleDeleteGmailEmail}
+              onGrantDeletePermission={handleGrantGmailDeletePermission}
+            />
+          )}
+
+          {currentScreen === 'gmail-detail' && selectedGmailEmail && (
+            <GmailDetailScreen
+              email={selectedGmailEmail}
+              isSaved={savedIdSet.has(selectedGmailEmail.id)}
+              defaultLanguage={language}
+              defaultSpeechRate={speechRate}
+              onChangeLanguage={setLanguage}
+              onBack={goBack}
+              onToggleSave={handleToggleSaveGmailEmail}
+              onDelete={handleDeleteGmailEmail}
+              onGrantDeletePermission={handleGrantGmailDeletePermission}
             />
           )}
 

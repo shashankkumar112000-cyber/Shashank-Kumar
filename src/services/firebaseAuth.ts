@@ -40,10 +40,16 @@ function getSlotAuth(slotName: string): Auth {
   return getAuth(getOrCreateSlotApp(slotName));
 }
 
-function buildReadOnlyGmailProvider(options?: { loginHint?: string }): GoogleAuthProvider {
+function buildReadOnlyGmailProvider(options?: {
+  loginHint?: string;
+  scopeMode?: 'readonly' | 'modify';
+}): GoogleAuthProvider {
   const gmailProvider = new GoogleAuthProvider();
   for (const scope of SCOPES) {
     gmailProvider.addScope(scope);
+  }
+  if (options?.scopeMode === 'modify') {
+    gmailProvider.addScope('https://www.googleapis.com/auth/gmail.modify');
   }
   const customParams: Record<string, string> = {
     prompt: options?.loginHint ? 'consent' : 'select_account consent',
@@ -139,6 +145,7 @@ export const googleSignIn = async (): Promise<{ user: User; accessToken: string 
 export const connectGmailAccountOAuth = async (options?: {
   slotName?: string;
   loginHint?: string;
+  scopeMode?: 'readonly' | 'modify';
 }): Promise<{
   accountId: string;
   email: string;
@@ -153,7 +160,10 @@ export const connectGmailAccountOAuth = async (options?: {
       : `gmail-slot-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
 
   const targetAuth = getSlotAuth(targetSlot);
-  const gmailProvider = buildReadOnlyGmailProvider({ loginHint: options?.loginHint });
+  const gmailProvider = buildReadOnlyGmailProvider({
+    loginHint: options?.loginHint,
+    scopeMode: options?.scopeMode,
+  });
 
   try {
     if (targetSlot === DEFAULT_FIREBASE_APP_NAME) {

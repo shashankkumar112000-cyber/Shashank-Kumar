@@ -89,6 +89,8 @@ export interface ConversationSession {
 export type ScreenName =
   | 'home'
   | 'messages'
+  | 'gmail'
+  | 'gmail-detail'
   | 'saved-messages'
   | 'spam-messages'
   | 'message-detail'
@@ -112,6 +114,8 @@ export type ScreenName =
 export interface NavEntry {
   screen: ScreenName;
   messageId?: string;
+  gmailEmailId?: string;
+  gmailAccountId?: string;
   conversationId?: string;
   trackerId?: string;
   newsletterId?: string;
@@ -138,6 +142,7 @@ export interface ConnectedGmailAccount {
   permissionStatus?: 'granted' | 'revoked' | 'expired';
   hasRefreshToken?: boolean;
   scopes?: string[];
+  canModifyGmail?: boolean;
   isLoading: boolean;
   error: string | null;
   emailCount: number;
@@ -145,6 +150,75 @@ export interface ConnectedGmailAccount {
   lastSyncedAtIso?: string;
   lastSyncedLabel?: string;
   connectedAtIso: string;
+}
+
+export type GmailEmailCategory =
+  | 'Personal'
+  | 'Offers & Promotions'
+  | 'Professional / Work'
+  | 'Social'
+  | 'Finance & Banking'
+  | 'Travel & Bookings'
+  | 'Other';
+
+export type GmailCategoryFilter = 'All Emails' | GmailEmailCategory;
+
+export type GmailSecondaryFilter =
+  | 'all'
+  | 'unread'
+  | 'read'
+  | 'saved'
+  | 'attachments';
+
+export type GmailDateFilterPreset =
+  | 'all'
+  | 'today'
+  | 'yesterday'
+  | 'last_7_days'
+  | 'last_30_days'
+  | 'this_month'
+  | 'previous_month'
+  | 'custom';
+
+export interface GmailEmailAttachment {
+  filename: string;
+  mimeType: string;
+  sizeBytes: number;
+  attachmentId?: string;
+}
+
+export interface GmailEmailItem {
+  id: string;
+  gmailMessageId: string;
+  threadId?: string;
+  accountId: string;
+  accountEmail: string;
+  senderName: string;
+  senderEmail: string;
+  toRecipients: string;
+  ccRecipients?: string;
+  subject: string;
+  snippet: string;
+  textBody?: string;
+  htmlBody?: string;
+  receivedAtIso: string;
+  receivedAtMs: number;
+  dateKey: string;
+  dateLabel: string;
+  timeLabel: string;
+  category: GmailEmailCategory;
+  isUnread: boolean;
+  hasAttachments: boolean;
+  attachments: GmailEmailAttachment[];
+  extractedInfo?: string;
+  labelIds?: string[];
+  isDemo?: boolean;
+}
+
+export interface GmailInboxPageResult {
+  emails: GmailEmailItem[];
+  nextPageToken?: string | null;
+  resultSizeEstimate?: number;
 }
 
 export interface VerifiedMobileInfo {
@@ -567,6 +641,7 @@ export interface OfferBoxItem {
 
 export type BuiltInHomeFeatureId =
   | 'messages'
+  | 'gmail'
   | 'ask_anything'
   | 'updates'
   | 'deadlines'

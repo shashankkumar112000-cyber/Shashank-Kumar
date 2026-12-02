@@ -49,11 +49,20 @@ import {
   answerCashbackOfferVoiceQuery,
   extractPaymentOffers,
 } from './src/services/cashbackOfferParser.ts';
+import {
+  classifyGmailEmailDeterministic,
+  extractGmailHighlights,
+  GMAIL_PRIMARY_CATEGORIES,
+} from './src/services/gmailClassifier.ts';
 import type {
   AutoPayMandate,
   AutoPayNotificationSettings,
   FinanceReminderRecord,
   FinanceSourceChannel,
+  GmailEmailAttachment,
+  GmailEmailCategory,
+  GmailEmailItem,
+  GmailInboxPageResult,
   MobileRechargeRecord,
   PaymentOfferRecord,
 } from './src/types/vaani.ts';
@@ -1330,11 +1339,13 @@ function classifyGmailMessage(subject: string, from: string, snippet: string): s
 class GmailUpstreamError extends Error {
   status: number;
   details?: string;
-  constructor(status: number, message: string, details?: string) {
+  code?: string;
+  constructor(status: number, message: string, details?: string, code?: string) {
     super(message);
     this.name = 'GmailUpstreamError';
     this.status = status;
     this.details = details;
+    this.code = code;
   }
 }
 
@@ -1498,12 +1509,15 @@ app.get('/api/auth/google/url', (req: Request, res: Response) => {
     }
   }
 
+  const scopeMode = req.query.scopeMode === 'modify' ? 'modify' : 'readonly';
+
   const result = buildGoogleAuthorizationUrl({
     req,
     purpose,
     rememberMe,
     expectedAccountId: accountId,
     loginHint,
+    scopeMode,
   });
 
   if (result.ok === false) {
@@ -2238,6 +2252,747 @@ app.get('/api/gmail/newsletters', async (req: Request, res: Response) => {
     }
     console.error('Gmail newsletters error:', err);
     res.status(500).json({ error: 'Unable to fetch newsletters from Gmail API' });
+  }
+});
+
+// ---------- Full Gmail Inbox Management APIs (List, Detail, Classify, Trash) ----------
+
+const gmailAiCategoryCache = new Map<string, { category: GmailEmailCategory; expiresAt: number }>();
+
+function getCachedAiEmailCategory(gmailMessageId: string): GmailEmailCategory | null {
+  const entry = gmailAiCategoryCache.get(gmailMessageId);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    gmailAiCategoryCache.delete(gmailMessageId);
+    return null;
+  }
+  return entry.category;
+}
+
+function setCachedAiEmailCategory(gmailMessageId: string, category: GmailEmailCategory): void {
+  if (gmailAiCategoryCache.size >= 500) {
+    const oldest = gmailAiCategoryCache.keys().next().value;
+    if (oldest !== undefined) gmailAiCategoryCache.delete(oldest);
+  }
+  gmailAiCategoryCache.set(gmailMessageId, {
+    category,
+    expiresAt: Date.now() + 30 * 60 * 1000,
+  });
+}
+
+function collectInboxMimeParts(
+  part: GmailPart | undefined,
+  acc: {
+    htmlParts: string[];
+    textParts: string[];
+    inlineParts: Array<{ cid: string; mimeType: string; data?: string; attachmentId?: string }>;
+    attachments: GmailEmailAttachment[];
+  }
+) {
+  if (!part) return;
+  const mime = (part.mimeType ?? '').toLowerCase();
+  const filename = (part.filename ?? '').trim();
+  const disposition = getHeaderVal(part.headers, 'Content-Disposition').toLowerCase();
+  const isAttachmentDisposition = disposition.startsWith('attachment');
+
+  if (filename && (isAttachmentDisposition || part.body?.attachmentId || (!mime.startsWith('text/')))) {
+    // Do not include pure inline CID images as downloadable attachments unless explicitly marked as attachment
+    const hasCid = Boolean(getHeaderVal(part.headers, 'Content-ID'));
+    if (!hasCid || isAttachmentDisposition) {
+      acc.attachments.push({
+        filename,
+        mimeType: mime || 'application/octet-stream',
+        sizeBytes: typeof part.body?.size === 'number' ? part.body.size : 0,
+        attachmentId: part.body?.attachmentId,
+      });
+    }
+  }
+
+  if (mime === 'text/html' && part.body?.data && !isAttachmentDisposition) {
+    acc.htmlParts.push(decodeBase64UrlToUtf8(part.body.data));
+  } else if (mime === 'text/plain' && part.body?.data && !isAttachmentDisposition) {
+    acc.textParts.push(decodeBase64UrlToUtf8(part.body.data));
+  } else if (mime.startsWith('image/')) {
+    const rawCid = getHeaderVal(part.headers, 'Content-ID');
+    const cid = rawCid.replace(/^<|>$/g, '').trim();
+    if (cid && (part.body?.data || part.body?.attachmentId)) {
+      acc.inlineParts.push({
+        cid,
+        mimeType: mime,
+        data: part.body?.data,
+        attachmentId: part.body?.attachmentId,
+      });
+    }
+  }
+
+  if (Array.isArray(part.parts)) {
+    for (const child of part.parts) {
+      collectInboxMimeParts(child, acc);
+    }
+  }
+}
+
+interface GmailFullMessagePayload {
+  id: string;
+  threadId?: string;
+  labelIds?: string[];
+  snippet?: string;
+  internalDate?: string;
+  payload?: GmailPart;
+}
+
+async function parseGmailFullMessageToEmailItem(
+  fullData: GmailFullMessagePayload,
+  authHeader: string,
+  options: {
+    tzOffsetMinutes: number;
+    sourceAccount?: { id: string; email: string };
+  }
+): Promise<GmailEmailItem> {
+  const headers = fullData.payload?.headers ?? [];
+  const subject = getHeaderVal(headers, 'Subject') || '(No Subject)';
+  const fromRaw = getHeaderVal(headers, 'From') || 'Unknown Sender';
+  const toRecipients = getHeaderVal(headers, 'To') || options.sourceAccount?.email || '';
+  const ccRecipients = getHeaderVal(headers, 'Cc') || undefined;
+  const listUnsubscribe = getHeaderVal(headers, 'List-Unsubscribe') || undefined;
+  const { senderName, senderEmail } = parseSenderInfo(fromRaw);
+
+  const dateHeader = getHeaderVal(headers, 'Date');
+  const parsedHeaderMs = dateHeader ? Date.parse(dateHeader) : NaN;
+  const internalMs = fullData.internalDate ? Number(fullData.internalDate) : NaN;
+  const timestampMs = Number.isFinite(internalMs)
+    ? internalMs
+    : Number.isFinite(parsedHeaderMs)
+      ? parsedHeaderMs
+      : Date.now();
+
+  const { dateKey, dateLabel, timeLabel, receivedAtIso } = formatDatePartsWithOffset(
+    timestampMs,
+    options.tzOffsetMinutes
+  );
+
+  const collected = {
+    htmlParts: [] as string[],
+    textParts: [] as string[],
+    inlineParts: [] as Array<{ cid: string; mimeType: string; data?: string; attachmentId?: string }>,
+    attachments: [] as GmailEmailAttachment[],
+  };
+  collectInboxMimeParts(fullData.payload, collected);
+
+  let htmlBody = collected.htmlParts.join('\n').trim();
+  const textBody = collected.textParts.join('\n').trim();
+
+  if (htmlBody && collected.inlineParts.length > 0) {
+    const resolvedInlines = await Promise.all(
+      collected.inlineParts.slice(0, 6).map(async (inline) => {
+        let base64Std = inline.data ? decodeBase64UrlToStdBase64(inline.data) : '';
+        if (!base64Std && inline.attachmentId) {
+          try {
+            const attRes = await fetchWithTimeout(
+              `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(fullData.id)}/attachments/${encodeURIComponent(inline.attachmentId)}`,
+              { headers: { Authorization: authHeader } }
+            );
+            if (attRes.ok) {
+              const attJson = (await attRes.json()) as { data?: string; size?: number };
+              if (attJson.data && (!attJson.size || attJson.size <= 524_288)) {
+                base64Std = decodeBase64UrlToStdBase64(attJson.data);
+              }
+            }
+          } catch {
+            // Skip failing inline image cleanly
+          }
+        }
+        if (base64Std && /^image\/(png|jpeg|jpg|gif|webp)$/i.test(inline.mimeType)) {
+          return {
+            cid: inline.cid,
+            dataUri: `data:${inline.mimeType};base64,${base64Std}`,
+          };
+        }
+        return null;
+      })
+    );
+
+    for (const item of resolvedInlines) {
+      if (!item) continue;
+      const escapedCid = item.cid.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      htmlBody = htmlBody.replace(new RegExp(`cid:${escapedCid}`, 'gi'), item.dataUri);
+    }
+  }
+
+  const labelIds = Array.isArray(fullData.labelIds) ? fullData.labelIds : [];
+  const isUnread = labelIds.includes('UNREAD');
+  const cleanSnippet = (fullData.snippet ?? textBody.slice(0, 220)).replace(/\s+/g, ' ').trim();
+
+  const cachedAiCat = getCachedAiEmailCategory(fullData.id);
+  const category =
+    cachedAiCat ??
+    classifyGmailEmailDeterministic({
+      subject,
+      senderName: senderName || fromRaw,
+      senderEmail,
+      snippet: cleanSnippet,
+      textBody,
+      labelIds,
+      listUnsubscribe,
+    });
+
+  const extractedInfo = extractGmailHighlights({
+    subject,
+    snippet: cleanSnippet,
+    textBody,
+    attachments: collected.attachments,
+  });
+
+  const accountId = options.sourceAccount?.id ?? 'default';
+  const accountEmail = options.sourceAccount?.email ?? toRecipients;
+
+  return {
+    id: `gm_inbox_${accountId}_${fullData.id}`,
+    gmailMessageId: fullData.id,
+    threadId: fullData.threadId,
+    accountId,
+    accountEmail,
+    senderName: senderName || senderEmail || 'Gmail Sender',
+    senderEmail,
+    toRecipients,
+    ccRecipients,
+    subject,
+    snippet: cleanSnippet,
+    textBody: textBody || undefined,
+    htmlBody: htmlBody || undefined,
+    receivedAtIso,
+    receivedAtMs: timestampMs,
+    dateKey,
+    dateLabel,
+    timeLabel,
+    category,
+    isUnread,
+    hasAttachments: collected.attachments.length > 0,
+    attachments: collected.attachments,
+    extractedInfo,
+    labelIds,
+    isDemo: false,
+  };
+}
+
+async function fetchGmailInboxPageForToken(
+  accessToken: string,
+  options: {
+    pageToken?: string;
+    maxResults?: number;
+    q?: string;
+    tzOffsetMinutes?: number;
+    sourceAccount?: { id: string; email: string };
+  }
+): Promise<GmailInboxPageResult> {
+  const authHeader = `Bearer ${accessToken}`;
+  const tzOffsetMinutes =
+    typeof options.tzOffsetMinutes === 'number' && Number.isFinite(options.tzOffsetMinutes)
+      ? options.tzOffsetMinutes
+      : -330;
+  const maxResults = Math.min(40, Math.max(5, Number(options.maxResults) || 25));
+
+  const listUrl = new URL('https://gmail.googleapis.com/gmail/v1/users/me/messages');
+  listUrl.searchParams.set('maxResults', String(maxResults));
+  listUrl.searchParams.set('includeSpamTrash', 'false');
+  if (options.pageToken) {
+    listUrl.searchParams.set('pageToken', options.pageToken);
+  }
+  if (options.q && options.q.trim()) {
+    listUrl.searchParams.set('q', options.q.trim().slice(0, 200));
+  }
+
+  const listRes = await fetchWithTimeout(listUrl.toString(), {
+    headers: { Authorization: authHeader },
+  });
+
+  if (!listRes.ok) {
+    const errText = await listRes.text().catch(() => '');
+    throw new GmailUpstreamError(listRes.status, 'Failed to fetch Gmail inbox list', errText);
+  }
+
+  const listJson = (await listRes.json()) as {
+    messages?: Array<{ id: string }>;
+    nextPageToken?: string;
+    resultSizeEstimate?: number;
+  };
+  const refs = listJson.messages ?? [];
+  const tokenHash = hashBearerToken(authHeader);
+
+  const emails = await mapWithConcurrency(refs, 6, async (ref) => {
+    const cacheKey = `${tokenHash}:inbox_full:${ref.id}`;
+    let fullData = getCachedGmailPayload<GmailFullMessagePayload>(cacheKey);
+    if (!fullData) {
+      const fullRes = await fetchWithTimeout(
+        `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(ref.id)}?format=full`,
+        { headers: { Authorization: authHeader } }
+      );
+      if (!fullRes.ok) return null;
+      fullData = (await fullRes.json()) as GmailFullMessagePayload;
+      setCachedGmailPayload(cacheKey, fullData);
+    }
+
+    return parseGmailFullMessageToEmailItem(fullData, authHeader, {
+      tzOffsetMinutes,
+      sourceAccount: options.sourceAccount,
+    });
+  });
+
+  return {
+    emails: emails.filter((e): e is GmailEmailItem => Boolean(e)),
+    nextPageToken: listJson.nextPageToken ?? null,
+    resultSizeEstimate: listJson.resultSizeEstimate,
+  };
+}
+
+async function fetchGmailInboxEmailDetailForToken(
+  accessToken: string,
+  gmailMessageId: string,
+  options: {
+    tzOffsetMinutes?: number;
+    sourceAccount?: { id: string; email: string };
+  }
+): Promise<GmailEmailItem> {
+  const authHeader = `Bearer ${accessToken}`;
+  const tzOffsetMinutes =
+    typeof options.tzOffsetMinutes === 'number' && Number.isFinite(options.tzOffsetMinutes)
+      ? options.tzOffsetMinutes
+      : -330;
+  const tokenHash = hashBearerToken(authHeader);
+  const cacheKey = `${tokenHash}:inbox_full:${gmailMessageId}`;
+
+  let fullData = getCachedGmailPayload<GmailFullMessagePayload>(cacheKey);
+  if (!fullData) {
+    const fullRes = await fetchWithTimeout(
+      `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(gmailMessageId)}?format=full`,
+      { headers: { Authorization: authHeader } }
+    );
+    if (!fullRes.ok) {
+      const errText = await fullRes.text().catch(() => '');
+      throw new GmailUpstreamError(fullRes.status, 'Failed to fetch email details', errText);
+    }
+    fullData = (await fullRes.json()) as GmailFullMessagePayload;
+    setCachedGmailPayload(cacheKey, fullData);
+  }
+
+  return parseGmailFullMessageToEmailItem(fullData, authHeader, {
+    tzOffsetMinutes,
+    sourceAccount: options.sourceAccount,
+  });
+}
+
+async function trashGmailMessageForToken(
+  accessToken: string,
+  gmailMessageId: string
+): Promise<{ trashed: true; gmailMessageId: string }> {
+  const authHeader = `Bearer ${accessToken}`;
+  const trashRes = await fetchWithTimeout(
+    `https://gmail.googleapis.com/gmail/v1/users/me/messages/${encodeURIComponent(gmailMessageId)}/trash`,
+    {
+      method: 'POST',
+      headers: { Authorization: authHeader },
+    }
+  );
+
+  if (!trashRes.ok) {
+    const errText = await trashRes.text().catch(() => '');
+    const lower = errText.toLowerCase();
+    if (
+      trashRes.status === 403 &&
+      (lower.includes('insufficient') ||
+        lower.includes('permission') ||
+        lower.includes('scope'))
+    ) {
+      throw new GmailUpstreamError(
+        403,
+        'Delete permission has not been granted for this Gmail account yet. Grant Gmail modify permission to delete emails.',
+        errText,
+        'INSUFFICIENT_SCOPE'
+      );
+    }
+    throw new GmailUpstreamError(
+      trashRes.status,
+      'Could not delete this email from Gmail. Please try again.',
+      errText
+    );
+  }
+
+  const tokenHash = hashBearerToken(authHeader);
+  gmailMessageCache.delete(`${tokenHash}:inbox_full:${gmailMessageId}`);
+  gmailMessageCache.delete(`${tokenHash}:msg_meta:${gmailMessageId}`);
+  gmailMessageCache.delete(`${tokenHash}:nl_meta:${gmailMessageId}`);
+  gmailMessageCache.delete(`${tokenHash}:nl_full:${gmailMessageId}`);
+
+  return { trashed: true, gmailMessageId };
+}
+
+app.get(
+  '/api/gmail/accounts/:accountId/inbox',
+  requireAuthenticatedSession,
+  async (req: Request, res: Response) => {
+    const userId = req.authContext!.user.id;
+    const accountId = String(req.params.accountId || '').trim();
+    const pageToken = typeof req.query.pageToken === 'string' ? req.query.pageToken.trim() : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const maxResults = Number(req.query.maxResults) || 25;
+    const tzOffsetRaw = Number(req.query.tzOffset);
+    const tzOffsetMinutes = Number.isFinite(tzOffsetRaw) ? tzOffsetRaw : -330;
+
+    try {
+      const { data } = await executeWithBackendGmailToken(
+        userId,
+        accountId,
+        async (accessToken, accRow) =>
+          fetchGmailInboxPageForToken(accessToken, {
+            pageToken,
+            maxResults,
+            q,
+            tzOffsetMinutes,
+            sourceAccount: { id: accRow.id, email: accRow.email },
+          })
+      );
+      res.json(data);
+    } catch (err) {
+      if (err instanceof BackendGmailTokenError) {
+        res.status(err.status).json({ code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof GmailUpstreamError) {
+        res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+        return;
+      }
+      console.error('Backend Gmail inbox error:', err);
+      res.status(500).json({ error: 'Unable to fetch Gmail inbox.' });
+    }
+  }
+);
+
+app.get(
+  '/api/gmail/accounts/:accountId/inbox/:messageId',
+  requireAuthenticatedSession,
+  async (req: Request, res: Response) => {
+    const userId = req.authContext!.user.id;
+    const accountId = String(req.params.accountId || '').trim();
+    const messageId = String(req.params.messageId || '').trim();
+    const tzOffsetRaw = Number(req.query.tzOffset);
+    const tzOffsetMinutes = Number.isFinite(tzOffsetRaw) ? tzOffsetRaw : -330;
+
+    if (!messageId || !/^[a-zA-Z0-9_-]{4,128}$/.test(messageId)) {
+      res.status(400).json({ error: 'Invalid Gmail message ID.' });
+      return;
+    }
+
+    try {
+      const { data } = await executeWithBackendGmailToken(
+        userId,
+        accountId,
+        async (accessToken, accRow) =>
+          fetchGmailInboxEmailDetailForToken(accessToken, messageId, {
+            tzOffsetMinutes,
+            sourceAccount: { id: accRow.id, email: accRow.email },
+          })
+      );
+      res.json({ email: data });
+    } catch (err) {
+      if (err instanceof BackendGmailTokenError) {
+        res.status(err.status).json({ code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof GmailUpstreamError) {
+        res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+        return;
+      }
+      console.error('Backend Gmail detail error:', err);
+      res.status(500).json({ error: 'Unable to fetch Gmail email details.' });
+    }
+  }
+);
+
+app.post(
+  '/api/gmail/accounts/:accountId/inbox/:messageId/trash',
+  requireAuthenticatedSession,
+  async (req: Request, res: Response) => {
+    const userId = req.authContext!.user.id;
+    const accountId = String(req.params.accountId || '').trim();
+    const messageId = String(req.params.messageId || '').trim();
+
+    if (!messageId || !/^[a-zA-Z0-9_-]{4,128}$/.test(messageId)) {
+      res.status(400).json({ error: 'Invalid Gmail message ID.' });
+      return;
+    }
+
+    try {
+      const { data } = await executeWithBackendGmailToken(
+        userId,
+        accountId,
+        async (accessToken) => trashGmailMessageForToken(accessToken, messageId)
+      );
+      res.json(data);
+    } catch (err) {
+      if (err instanceof BackendGmailTokenError) {
+        res.status(err.status).json({ code: err.code, error: err.message });
+        return;
+      }
+      if (err instanceof GmailUpstreamError) {
+        res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+        return;
+      }
+      console.error('Backend Gmail trash error:', err);
+      res.status(500).json({ error: 'Unable to delete email from Gmail.' });
+    }
+  }
+);
+
+app.get('/api/gmail/inbox', async (req: Request, res: Response) => {
+  try {
+    const pageToken = typeof req.query.pageToken === 'string' ? req.query.pageToken.trim() : undefined;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : undefined;
+    const maxResults = Number(req.query.maxResults) || 25;
+    const tzOffsetRaw = Number(req.query.tzOffset);
+    const tzOffsetMinutes = Number.isFinite(tzOffsetRaw) ? tzOffsetRaw : -330;
+    const accountId = typeof req.query.accountId === 'string' ? req.query.accountId.trim() : '';
+
+    if (accountId && req.authContext) {
+      const { data } = await executeWithBackendGmailToken(
+        req.authContext.user.id,
+        accountId,
+        async (accessToken, accRow) =>
+          fetchGmailInboxPageForToken(accessToken, {
+            pageToken,
+            maxResults,
+            q,
+            tzOffsetMinutes,
+            sourceAccount: { id: accRow.id, email: accRow.email },
+          })
+      );
+      res.json(data);
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Google OAuth Bearer token or active session' });
+      return;
+    }
+
+    const data = await fetchGmailInboxPageForToken(authHeader.slice('Bearer '.length).trim(), {
+      pageToken,
+      maxResults,
+      q,
+      tzOffsetMinutes,
+    });
+    res.json(data);
+  } catch (err) {
+    if (err instanceof BackendGmailTokenError) {
+      res.status(err.status).json({ code: err.code, error: err.message });
+      return;
+    }
+    if (err instanceof GmailUpstreamError) {
+      res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+      return;
+    }
+    console.error('Gmail inbox error:', err);
+    res.status(500).json({ error: 'Unable to fetch inbox from Gmail API' });
+  }
+});
+
+app.get('/api/gmail/inbox/:messageId', async (req: Request, res: Response) => {
+  try {
+    const messageId = String(req.params.messageId || '').trim();
+    const tzOffsetRaw = Number(req.query.tzOffset);
+    const tzOffsetMinutes = Number.isFinite(tzOffsetRaw) ? tzOffsetRaw : -330;
+    if (!messageId || !/^[a-zA-Z0-9_-]{4,128}$/.test(messageId)) {
+      res.status(400).json({ error: 'Invalid Gmail message ID.' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Google OAuth Bearer token' });
+      return;
+    }
+
+    const email = await fetchGmailInboxEmailDetailForToken(
+      authHeader.slice('Bearer '.length).trim(),
+      messageId,
+      { tzOffsetMinutes }
+    );
+    res.json({ email });
+  } catch (err) {
+    if (err instanceof GmailUpstreamError) {
+      res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+      return;
+    }
+    console.error('Gmail detail error:', err);
+    res.status(500).json({ error: 'Unable to fetch email detail from Gmail API' });
+  }
+});
+
+app.post('/api/gmail/inbox/:messageId/trash', async (req: Request, res: Response) => {
+  try {
+    const messageId = String(req.params.messageId || '').trim();
+    if (!messageId || !/^[a-zA-Z0-9_-]{4,128}$/.test(messageId)) {
+      res.status(400).json({ error: 'Invalid Gmail message ID.' });
+      return;
+    }
+
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      res.status(401).json({ error: 'Missing Google OAuth Bearer token' });
+      return;
+    }
+
+    const result = await trashGmailMessageForToken(
+      authHeader.slice('Bearer '.length).trim(),
+      messageId
+    );
+    res.json(result);
+  } catch (err) {
+    if (err instanceof GmailUpstreamError) {
+      res.status(err.status).json({ code: err.code, error: err.message, details: err.details });
+      return;
+    }
+    console.error('Gmail trash error:', err);
+    res.status(500).json({ error: 'Unable to trash email in Gmail' });
+  }
+});
+
+app.post('/api/gmail/classify', async (req: Request, res: Response) => {
+  try {
+    const items = Array.isArray(req.body?.emails)
+      ? (req.body.emails as Array<{
+          gmailMessageId?: string;
+          subject?: string;
+          senderName?: string;
+          senderEmail?: string;
+          snippet?: string;
+          labelIds?: string[];
+        }>).slice(0, 30)
+      : [];
+
+    if (items.length === 0) {
+      res.json({ categories: {}, aiUsed: false });
+      return;
+    }
+
+    const resultMap: Record<string, GmailEmailCategory> = {};
+    const toClassify: typeof items = [];
+
+    for (const item of items) {
+      const id = String(item.gmailMessageId || '').trim();
+      if (!id) continue;
+      const cached = getCachedAiEmailCategory(id);
+      if (cached) {
+        resultMap[id] = cached;
+      } else {
+        toClassify.push(item);
+      }
+    }
+
+    if (toClassify.length === 0) {
+      res.json({ categories: resultMap, aiUsed: true });
+      return;
+    }
+
+    const ai = getGeminiClient();
+    if (!ai) {
+      for (const item of toClassify) {
+        const id = String(item.gmailMessageId || '').trim();
+        if (!id) continue;
+        resultMap[id] = classifyGmailEmailDeterministic({
+          subject: String(item.subject || ''),
+          senderName: String(item.senderName || ''),
+          senderEmail: String(item.senderEmail || ''),
+          snippet: String(item.snippet || ''),
+          labelIds: Array.isArray(item.labelIds) ? item.labelIds : [],
+        });
+      }
+      res.json({ categories: resultMap, aiUsed: false });
+      return;
+    }
+
+    try {
+      const promptPayload = toClassify.map((it) => ({
+        id: String(it.gmailMessageId || ''),
+        from: `${String(it.senderName || '')} <${String(it.senderEmail || '')}>`,
+        subject: String(it.subject || '').slice(0, 180),
+        snippet: String(it.snippet || '').slice(0, 260),
+      }));
+
+      const aiRes = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: `Classify each email into EXACTLY ONE primary category from this list:
+- "Personal"
+- "Offers & Promotions"
+- "Professional / Work"
+- "Social"
+- "Finance & Banking"
+- "Travel & Bookings"
+- "Other"
+
+If uncertain or ambiguous, assign "Other". Never assign multiple categories.
+
+Emails:
+${JSON.stringify(promptPayload)}`,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              classifications: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    id: { type: Type.STRING },
+                    category: {
+                      type: Type.STRING,
+                      enum: [...GMAIL_PRIMARY_CATEGORIES],
+                    },
+                  },
+                  required: ['id', 'category'],
+                },
+              },
+            },
+            required: ['classifications'],
+          },
+        },
+      });
+
+      const parsed = JSON.parse((aiRes.text ?? '{}').trim()) as {
+        classifications?: Array<{ id?: string; category?: string }>;
+      };
+      const validSet = new Set<string>(GMAIL_PRIMARY_CATEGORIES);
+      for (const entry of parsed.classifications ?? []) {
+        const id = String(entry.id || '').trim();
+        const cat = String(entry.category || '').trim() as GmailEmailCategory;
+        if (id && validSet.has(cat)) {
+          resultMap[id] = cat;
+          setCachedAiEmailCategory(id, cat);
+        }
+      }
+    } catch {
+      // Fall back cleanly to deterministic classifier per unmapped item
+    }
+
+    for (const item of toClassify) {
+      const id = String(item.gmailMessageId || '').trim();
+      if (!id || resultMap[id]) continue;
+      const fallbackCat = classifyGmailEmailDeterministic({
+        subject: String(item.subject || ''),
+        senderName: String(item.senderName || ''),
+        senderEmail: String(item.senderEmail || ''),
+        snippet: String(item.snippet || ''),
+        labelIds: Array.isArray(item.labelIds) ? item.labelIds : [],
+      });
+      resultMap[id] = fallbackCat;
+      setCachedAiEmailCategory(id, fallbackCat);
+    }
+
+    res.json({ categories: resultMap, aiUsed: true });
+  } catch (err) {
+    console.error('Gmail classify error:', err);
+    res.json({ categories: {}, aiUsed: false });
   }
 });
 

@@ -47,6 +47,8 @@ export const GMAIL_SCOPES = [
   'https://www.googleapis.com/auth/gmail.readonly',
 ];
 
+export const GMAIL_MODIFY_SCOPE = 'https://www.googleapis.com/auth/gmail.modify';
+
 const SESSION_TTL_DAYS = Math.max(
   1,
   Math.min(90, Number(process.env.SESSION_TTL_DAYS) || 30)
@@ -421,6 +423,7 @@ export function requireAuthenticatedSession(
 }
 
 export function serializeGmailAccountForClient(row: GmailAccountRow) {
+  const scopeList = row.scopes ? row.scopes.split(/\s+/).filter(Boolean) : [];
   return {
     id: row.id,
     email: row.email,
@@ -429,7 +432,8 @@ export function serializeGmailAccountForClient(row: GmailAccountRow) {
     status: row.status,
     permissionStatus: row.permission_status,
     hasRefreshToken: Boolean(row.has_refresh_token),
-    scopes: row.scopes ? row.scopes.split(/\s+/).filter(Boolean) : [],
+    scopes: scopeList,
+    canModifyGmail: scopeList.includes(GMAIL_MODIFY_SCOPE),
     isLoading: false,
     error: row.last_error,
     emailCount: row.email_count,
@@ -496,6 +500,7 @@ export function buildGoogleAuthorizationUrl(params: {
   rememberMe: boolean;
   expectedAccountId?: string | null;
   loginHint?: string | null;
+  scopeMode?: 'readonly' | 'modify';
 }): { ok: true; url: string } | { ok: false; status: number; code: string; error: string } {
   const creds = getGoogleOAuthCreds();
   if (!creds) {
@@ -541,11 +546,16 @@ export function buildGoogleAuthorizationUrl(params: {
     expires_at: Date.now() + 10 * 60 * 1000,
   });
 
+  const requestedScopes =
+    params.scopeMode === 'modify'
+      ? [...GMAIL_SCOPES, GMAIL_MODIFY_SCOPE]
+      : GMAIL_SCOPES;
+
   const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
   authUrl.searchParams.set('client_id', creds.clientId);
   authUrl.searchParams.set('redirect_uri', redirectUri);
   authUrl.searchParams.set('response_type', 'code');
-  authUrl.searchParams.set('scope', GMAIL_SCOPES.join(' '));
+  authUrl.searchParams.set('scope', requestedScopes.join(' '));
   authUrl.searchParams.set('access_type', 'offline');
   authUrl.searchParams.set('include_granted_scopes', 'true');
   authUrl.searchParams.set(
@@ -754,9 +764,12 @@ export async function processGoogleOAuthCallback(req: Request, res: Response): P
     }
 
     const grantedScopes = String(tokenData.scope || '');
-    const hasGmailReadScope = grantedScopes
-      .split(/\s+/)
-      .some((s) => s === 'https://www.googleapis.com/auth/gmail.readonly');
+    const grantedScopeList = grantedScopes.split(/\s+/);
+    const hasGmailReadScope = grantedScopeList.some(
+      (s) =>
+        s === 'https://www.googleapis.com/auth/gmail.readonly' ||
+        s === GMAIL_MODIFY_SCOPE
+    );
 
     if (!hasGmailReadScope && pending.purpose !== 'login') {
       await revokeGoogleTokenBestEffort(tokenData.refresh_token || tokenData.access_token);
