@@ -26,6 +26,7 @@ import type {
   DeadlineTask,
   FinanceReminderRecord,
   GmailConnectionMode,
+  KhaasPalInvitation,
   LanguageCode,
   PaymentTransaction,
   SmsConnectionMode,
@@ -43,6 +44,7 @@ import { SponsoredBrandShowcase } from './SponsoredBrandShowcase';
 import { SponsoredLocalAdCard } from './SponsoredLocalAdCard';
 import { PinnedHomeMessageCard } from './PinnedHomeMessageCard';
 import { FinanceHomeReminderCards } from './FinanceHomeReminderCards';
+import { KhaasPalHomeNotificationCard } from './KhaasPalHomeNotificationCard';
 
 interface HomeScreenProps {
   language: LanguageCode;
@@ -62,6 +64,9 @@ interface HomeScreenProps {
   smsMode: SmsConnectionMode;
   pinnedMessage?: VaaniMessage;
   financeReminders: FinanceReminderRecord[];
+  khaasPalPendingCount?: number;
+  khaasPalTotalCount?: number;
+  pinnedKhaasPalInvitations?: KhaasPalInvitation[];
   onStartVoice: () => void;
   onStartTyping: () => void;
   onRunExampleQuestion: (question: string) => void;
@@ -70,6 +75,8 @@ interface HomeScreenProps {
   onDismissPinnedMessage: () => void;
   onOpenFinanceTab: (tab: 'autopay' | 'recharge') => void;
   onDismissFinanceReminder: (reminder: FinanceReminderRecord) => void;
+  onOpenKhaasPalInvitation: (invitationId: string) => void;
+  onDismissKhaasPalNotification: (invitationId: string) => void;
   onHideFeature: (featureId: string) => void;
   onOpenSponsoredStore: (brandId: string) => void;
   onNavigate: (
@@ -86,6 +93,7 @@ interface HomeScreenProps {
       | 'custom-space'
       | 'message-watch'
       | 'family-connect'
+      | 'khaas-pal'
       | 'newsletter-reader'
       | 'offerbox'
   ) => void;
@@ -109,6 +117,9 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   smsMode,
   pinnedMessage,
   financeReminders,
+  khaasPalPendingCount = 0,
+  khaasPalTotalCount = 0,
+  pinnedKhaasPalInvitations = [],
   onStartVoice,
   onStartTyping,
   onRunExampleQuestion,
@@ -117,6 +128,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   onDismissPinnedMessage,
   onOpenFinanceTab,
   onDismissFinanceReminder,
+  onOpenKhaasPalInvitation,
+  onDismissKhaasPalNotification,
   onHideFeature,
   onOpenSponsoredStore,
   onNavigate,
@@ -183,7 +196,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   const showAdditionalGrid = isVisible('money_summary') || isVisible('deadlines');
   const showContentGrid = isVisible('newsletter_reader') || isVisible('offerbox');
   const showSavedSpamGrid = isVisible('saved_messages') || isVisible('spam_messages');
-  const showWatchFamilyGrid = isVisible('message_watch') || isVisible('family_connect');
+  const showWatchFamilyGrid =
+    isVisible('message_watch') ||
+    isVisible('family_connect') ||
+    isVisible('khaas_pal') ||
+    isVisible('custom_space');
 
   const visibleCustomTrackers = useMemo(
     () => customTrackers.filter((t) => !hiddenFeatureSet.has(`custom:${t.id}`)),
@@ -309,6 +326,13 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         language={language}
         onOpenFinanceTab={onOpenFinanceTab}
         onDismiss={onDismissFinanceReminder}
+      />
+
+      {/* Interactive Khaas Pal Special Invitation Notifications */}
+      <KhaasPalHomeNotificationCard
+        invitations={pinnedKhaasPalInvitations}
+        onOpenInvitation={onOpenKhaasPalInvitation}
+        onDismissNotification={onDismissKhaasPalNotification}
       />
 
       {/* Four Main Accessible Cards:
@@ -614,10 +638,12 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         </section>
       )}
 
-      {/* Seventh & Eighth Feature Cards: Intezaar Wale Messages & Family Connect */}
+      {/* Lower 2x2 Feature Grid:
+          Row 1: Intezaar Wale Messages (Left) | Family Connect (Right)
+          Row 2: Khaas Pal (Left) | Apna Section Banayein (Right) */}
       {showWatchFamilyGrid && (
         <section
-          aria-label="Message Watch and Family Connect"
+          aria-label="Message Watch, Family Connect, Khaas Pal and Custom Sections"
           className="grid grid-cols-1 sm:grid-cols-2 gap-4"
         >
           {isVisible('message_watch') && (
@@ -650,7 +676,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             </div>
           )}
 
-          {/* Eighth Feature Card: Family Connect (Upcoming Concept) */}
+          {/* Family Connect (Right of Intezaar Wale Messages) */}
           {isVisible('family_connect') && (
             <div className="relative">
               {renderHideButton('family_connect', 'Family Connect')}
@@ -704,34 +730,103 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
               </button>
             </div>
           )}
+
+          {/* Khaas Pal (Placed directly below Intezaar Wale Messages on the Left) */}
+          {isVisible('khaas_pal') && (
+            <div className="relative">
+              {renderHideButton('khaas_pal', 'Khaas Pal')}
+              <button
+                type="button"
+                onClick={() => onNavigate('khaas-pal')}
+                data-testid="home-card-khaas-pal"
+                className="w-full h-full min-h-[132px] p-5 pr-12 rounded-3xl bg-gradient-to-br from-[#F3ECFF] via-[#FFF4EA] to-[#FFFBEB] hover:from-[#ECE2FF] hover:to-[#FEF3C7] border border-purple-200/80 text-left flex items-start justify-between gap-4 transition-colors shadow-2xs"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-11 h-11 rounded-2xl bg-white/90 border border-amber-300/70 flex items-center justify-center shrink-0 shadow-2xs">
+                      {/* Custom opening invitation envelope with golden celebration seal */}
+                      <svg viewBox="0 0 32 32" fill="none" className="w-7 h-7" aria-hidden="true">
+                        <rect x="4" y="9" width="24" height="17" rx="4" fill="#FFF7ED" stroke="#7C3AED" strokeWidth="1.75" />
+                        <path d="M5 10.5L16 18.5L27 10.5" stroke="#7C3AED" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+                        <circle cx="16" cy="17" r="3.2" fill="#F59E0B" stroke="#B45309" strokeWidth="1.2" />
+                        <path d="M16 4.5L16.8 6.4L18.8 6.6L17.3 7.9L17.7 9.8L16 8.8L14.3 9.8L14.7 7.9L13.2 6.6L15.2 6.4L16 4.5Z" fill="#F59E0B" />
+                      </svg>
+                    </div>
+                    <span className="text-[11px] font-extrabold tracking-wide uppercase text-amber-900 bg-amber-100/90 border border-amber-300 px-2 py-0.5 rounded-md">
+                      NEW EXPERIENCE
+                    </span>
+                  </div>
+                  <div className="pt-1">
+                    <h2 className="text-lg font-extrabold text-slate-900">
+                      Khaas Pal <span className="text-sm font-bold text-purple-800">· खास पल</span>
+                    </h2>
+                    <p className="text-xs font-semibold text-purple-900">
+                      Har khaas mauke ko banayein yaadgaar.
+                    </p>
+                  </div>
+                  <p className="text-xs sm:text-sm font-semibold text-amber-900 tabular-nums">
+                    {khaasPalPendingCount > 0
+                      ? `${khaasPalPendingCount} interactive ${khaasPalPendingCount === 1 ? 'invitation' : 'invitations'} waiting · ${khaasPalTotalCount} total`
+                      : `${khaasPalTotalCount} digital celebration ${khaasPalTotalCount === 1 ? 'experience' : 'experiences'}`}
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-purple-500 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
+
+          {/* Apna Section Banayein (Repositioned to the Right column alongside Khaas Pal) */}
+          {isVisible('custom_space') && (
+            <div className="relative">
+              {renderHideButton('custom_space', copy.customSpace)}
+              <button
+                type="button"
+                onClick={() => onOpenCustomTracker()}
+                data-testid="home-card-custom-space"
+                className="w-full h-full min-h-[132px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
+              >
+                <div className="space-y-1.5">
+                  <div className="w-11 h-11 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center">
+                    <Plus className="w-6 h-6 text-teal-700" />
+                  </div>
+                  <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.customSpace}</h2>
+                  <p className="text-sm text-slate-600 tabular-nums">
+                    {customTrackers.length > 0
+                      ? `${customTrackers.length} saved · Create or manage your tracker`
+                      : 'Health, business, study ya apni pasand ka tracker banayein'}
+                  </p>
+                </div>
+                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
+              </button>
+            </div>
+          )}
         </section>
       )}
 
-      {/* Card 8: Apna Section Banayein (moved below Intezaar Wale Messages section) */}
-      {isVisible('custom_space') && (
-        <section aria-label="Apna Section Banayein">
-          <div className="relative">
-            {renderHideButton('custom_space', copy.customSpace)}
-            <button
-              type="button"
-              onClick={() => onOpenCustomTracker()}
-              data-testid="home-card-custom-space"
-              className="w-full min-h-[112px] p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-start justify-between gap-4 transition-colors"
-            >
-              <div className="space-y-1.5">
-                <div className="w-11 h-11 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center">
-                  <Plus className="w-6 h-6 text-teal-700" />
-                </div>
-                <h2 className="text-lg font-bold text-slate-900 pt-1">{copy.customSpace}</h2>
-                <p className="text-sm text-slate-600 tabular-nums">
-                  {customTrackers.length > 0
-                    ? `${customTrackers.length} saved · Create or manage your tracker`
-                    : 'Health, business, study ya apni pasand ka tracker banayein'}
+      {/* Compact "Something New Is Coming!" Discovery Card alongside Khaas Pal */}
+      {isVisible('khaas_pal') && (
+        <section aria-label="Discover new VaaniSetu experiences">
+          <button
+            type="button"
+            onClick={() => onNavigate('khaas-pal')}
+            data-testid="home-card-something-new"
+            className="w-full p-4 sm:px-5 rounded-2xl bg-gradient-to-r from-[#FAF5FF] via-[#FFF4EA] to-[#FFFBEB] hover:from-[#F3ECFF] hover:to-[#FEF3C7] border border-amber-200/80 text-left flex items-center justify-between gap-4 transition-colors"
+          >
+            <div className="flex items-center gap-3.5 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-white border border-purple-200 flex items-center justify-center shrink-0">
+                <Sparkles className="w-5 h-5 text-amber-600" />
+              </div>
+              <div className="min-w-0">
+                <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
+                  Something New Is Coming!
+                </h3>
+                <p className="text-xs sm:text-sm text-slate-600">
+                  Discover new ways to connect, celebrate and communicate.
                 </p>
               </div>
-              <ChevronRight className="w-5 h-5 text-slate-400 shrink-0 self-center mt-4" />
-            </button>
-          </div>
+            </div>
+            <ChevronRight className="w-5 h-5 text-purple-600 shrink-0" />
+          </button>
         </section>
       )}
 

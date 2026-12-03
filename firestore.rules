@@ -403,6 +403,68 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // Entity 12: KhaasPalItemDoc (/users/{userId}/khaasPalItems/{itemId})
+    function isValidKhaasPalItemDoc(data, userId, itemId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'shareCode', 'experienceType', 'boxType',
+          'category', 'categoryLabel', 'templateId', 'templateName',
+          'interactionStyle', 'themeColor', 'hostName', 'eventTitle',
+          'eventDate', 'venue', 'personalMessage', 'rsvpStatus',
+          'receivedDateLabel', 'isDemo', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'shareCode', 'experienceType', 'boxType',
+          'category', 'categoryLabel', 'templateId', 'templateName',
+          'interactionStyle', 'themeColor', 'hostName', 'guestName',
+          'eventTitle', 'eventDate', 'eventTime', 'venue',
+          'personalMessage', 'additionalInfo', 'photoDataUrl', 'photoCaption',
+          'recipientContact', 'sentChannel', 'rsvpStatus', 'rsvpRespondedAt',
+          'openedAt', 'receivedDateLabel', 'isPinnedHomeNotification',
+          'isHomeNotificationDismissed', 'isDemo', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.id == itemId &&
+        data.shareCode is string && data.shareCode.size() >= 1 && data.shareCode.size() <= 80 &&
+        data.experienceType is string && data.experienceType.size() <= 24 &&
+        data.experienceType in ['invitation', 'greeting', 'celebration', 'surprise_message', 'memory', 'event_page'] &&
+        data.boxType is string && data.boxType.size() <= 16 &&
+        data.boxType in ['received', 'sent', 'draft'] &&
+        data.category is string && data.category.size() <= 24 &&
+        data.category in ['birthday', 'wedding', 'engagement', 'anniversary', 'housewarming', 'party', 'graduation', 'festival', 'custom'] &&
+        data.categoryLabel is string && data.categoryLabel.size() <= 64 &&
+        data.templateId is string && data.templateId.size() <= 64 &&
+        data.templateName is string && data.templateName.size() <= 80 &&
+        data.interactionStyle is string && data.interactionStyle.size() <= 32 &&
+        data.interactionStyle in ['open_envelope', 'reveal_surprise', 'event_countdown', 'elegant_card', 'photo_memory'] &&
+        data.themeColor is string && data.themeColor.size() <= 32 &&
+        data.themeColor in ['lavender_peach', 'royal_gold', 'rose_blush', 'saffron_warm', 'emerald_festive', 'midnight_plum'] &&
+        data.hostName is string && data.hostName.size() <= 100 &&
+        (!('guestName' in data) || data.guestName == null || (data.guestName is string && data.guestName.size() <= 100)) &&
+        data.eventTitle is string && data.eventTitle.size() <= 140 &&
+        data.eventDate is string && data.eventDate.size() <= 32 &&
+        (!('eventTime' in data) || data.eventTime == null || (data.eventTime is string && data.eventTime.size() <= 32)) &&
+        data.venue is string && data.venue.size() <= 180 &&
+        data.personalMessage is string && data.personalMessage.size() <= 1500 &&
+        (!('additionalInfo' in data) || data.additionalInfo == null || (data.additionalInfo is string && data.additionalInfo.size() <= 400)) &&
+        (!('photoDataUrl' in data) || data.photoDataUrl == null || (data.photoDataUrl is string && data.photoDataUrl.size() <= 225000)) &&
+        (!('photoCaption' in data) || data.photoCaption == null || (data.photoCaption is string && data.photoCaption.size() <= 140)) &&
+        (!('recipientContact' in data) || data.recipientContact == null || (data.recipientContact is string && data.recipientContact.size() <= 140)) &&
+        (!('sentChannel' in data) || data.sentChannel == null || (data.sentChannel is string && data.sentChannel.size() <= 24 && data.sentChannel in ['vaanisetu', 'link', 'whatsapp', 'email'])) &&
+        data.rsvpStatus is string && data.rsvpStatus.size() <= 16 &&
+        data.rsvpStatus in ['pending', 'accepted', 'maybe', 'declined'] &&
+        (!('rsvpRespondedAt' in data) || data.rsvpRespondedAt == null || (data.rsvpRespondedAt is string && data.rsvpRespondedAt.size() <= 64)) &&
+        (!('openedAt' in data) || data.openedAt == null || (data.openedAt is string && data.openedAt.size() <= 64)) &&
+        data.receivedDateLabel is string && data.receivedDateLabel.size() <= 64 &&
+        (!('isPinnedHomeNotification' in data) || data.isPinnedHomeNotification is bool) &&
+        (!('isHomeNotificationDismissed' in data) || data.isHomeNotificationDismissed is bool) &&
+        data.isDemo is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       match /private/profile {
         allow get: if isValidId(userId) && isOwner(userId);
@@ -630,6 +692,32 @@ service cloud.firestore {
             'sourceFingerprint', 'sourcePlatform', 'rawText', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(offerId) && isOwner(userId);
+      }
+
+      match /khaasPalItems/{itemId} {
+        allow get: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(itemId) && isOwner(userId) &&
+          isValidKhaasPalItemDoc(incoming(), userId, itemId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(itemId) && isOwner(userId) &&
+          isValidKhaasPalItemDoc(incoming(), userId, itemId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().isDemo == existing().isDemo &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'shareCode', 'experienceType', 'boxType', 'category', 'categoryLabel',
+            'templateId', 'templateName', 'interactionStyle', 'themeColor',
+            'hostName', 'guestName', 'eventTitle', 'eventDate', 'eventTime',
+            'venue', 'personalMessage', 'additionalInfo', 'photoDataUrl',
+            'photoCaption', 'recipientContact', 'sentChannel', 'rsvpStatus',
+            'rsvpRespondedAt', 'openedAt', 'receivedDateLabel',
+            'isPinnedHomeNotification', 'isHomeNotificationDismissed', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
       }
     }
   }

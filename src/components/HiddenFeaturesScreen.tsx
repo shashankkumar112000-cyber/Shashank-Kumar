@@ -12,6 +12,7 @@ import {
   Mail,
   MessageSquareText,
   Newspaper,
+  PartyPopper,
   Plus,
   ShieldAlert,
   Sparkles,
@@ -138,6 +139,13 @@ export const HiddenFeaturesScreen: React.FC<HiddenFeaturesScreenProps> = ({
       description: 'Help your loved ones understand important messages from afar.',
       icon: <Users className="w-6 h-6 text-slate-700" />,
       iconBgClass: 'bg-slate-100 border-slate-200',
+    },
+    khaas_pal: {
+      id: 'khaas_pal',
+      title: 'Khaas Pal',
+      description: 'Har khaas mauke ko banayein yaadgaar · Interactive digital invitations.',
+      icon: <PartyPopper className="w-6 h-6 text-purple-700" />,
+      iconBgClass: 'bg-purple-50 border-purple-200',
     },
   };
 

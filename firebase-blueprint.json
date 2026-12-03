@@ -848,6 +848,170 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "KhaasPalItemDoc": {
+      "title": "KhaasPalItemDoc",
+      "description": "Interactive Khaas Pal digital invitation or experience item owned by userId.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shareCode": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "experienceType": {
+          "type": "string",
+          "enum": ["invitation", "greeting", "celebration", "surprise_message", "memory", "event_page"],
+          "maxLength": 24
+        },
+        "boxType": {
+          "type": "string",
+          "enum": ["received", "sent", "draft"],
+          "maxLength": 16
+        },
+        "category": {
+          "type": "string",
+          "enum": ["birthday", "wedding", "engagement", "anniversary", "housewarming", "party", "graduation", "festival", "custom"],
+          "maxLength": 24
+        },
+        "categoryLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "templateId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "templateName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "interactionStyle": {
+          "type": "string",
+          "enum": ["open_envelope", "reveal_surprise", "event_countdown", "elegant_card", "photo_memory"],
+          "maxLength": 32
+        },
+        "themeColor": {
+          "type": "string",
+          "enum": ["lavender_peach", "royal_gold", "rose_blush", "saffron_warm", "emerald_festive", "midnight_plum"],
+          "maxLength": 32
+        },
+        "hostName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "guestName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "eventTitle": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "eventDate": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "eventTime": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "venue": {
+          "type": "string",
+          "maxLength": 180
+        },
+        "personalMessage": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "additionalInfo": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "photoDataUrl": {
+          "type": "string",
+          "maxLength": 225000
+        },
+        "photoCaption": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "recipientContact": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "sentChannel": {
+          "type": "string",
+          "enum": ["vaanisetu", "link", "whatsapp", "email"],
+          "maxLength": 24
+        },
+        "rsvpStatus": {
+          "type": "string",
+          "enum": ["pending", "accepted", "maybe", "declined"],
+          "maxLength": 16
+        },
+        "rsvpRespondedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "openedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "receivedDateLabel": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "isPinnedHomeNotification": {
+          "type": "boolean"
+        },
+        "isHomeNotificationDismissed": {
+          "type": "boolean"
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "shareCode",
+        "experienceType",
+        "boxType",
+        "category",
+        "categoryLabel",
+        "templateId",
+        "templateName",
+        "interactionStyle",
+        "themeColor",
+        "hostName",
+        "eventTitle",
+        "eventDate",
+        "venue",
+        "personalMessage",
+        "rsvpStatus",
+        "receivedDateLabel",
+        "isDemo",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -894,6 +1058,10 @@
     "/users/{userId}/paymentOffers/{offerId}": {
       "schema": { "$ref": "#/entities/PaymentOfferDoc" },
       "description": "Detected payment-app cashback, discount, and reward offers owned by userId."
+    },
+    "/users/{userId}/khaasPalItems/{itemId}": {
+      "schema": { "$ref": "#/entities/KhaasPalItemDoc" },
+      "description": "Khaas Pal digital invitations and interactive experiences owned by userId."
     }
   }
 }

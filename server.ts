@@ -41,6 +41,14 @@ import {
   upsertFinanceRecordsForScope,
 } from './server/financeVault.ts';
 import {
+  deleteKhaasPalForScope,
+  getSharedKhaasPalByCode,
+  listKhaasPalForScope,
+  respondSharedKhaasPalRsvp,
+  upsertKhaasPalForScope,
+} from './server/khaasPalVault.ts';
+import { DEMO_KHAAS_PAL_INVITATIONS } from './src/data/demoKhaasPal.ts';
+import {
   answerFinanceVoiceQuery,
   extractAutoPayAndRechargeRecords,
   getLocalTodayIso,
@@ -79,6 +87,7 @@ app.use(resolveSessionMiddleware);
 app.use('/api/auth', requireCsrfAndOrigin);
 app.use('/api/gmail', requireCsrfAndOrigin);
 app.use('/api/finance', requireCsrfAndOrigin);
+app.use('/api/khaas-pal', requireCsrfAndOrigin);
 
 const PORT = Number(process.env.PORT) || 3000;
 
@@ -1487,6 +1496,110 @@ app.post('/api/finance/reminders/restore', (req: Request, res: Response) => {
   } catch (err) {
     console.error('Finance /reminders/restore error:', err);
     res.status(500).json({ error: 'Unable to restore reminder.' });
+  }
+});
+
+// ---------- Khaas Pal (Digital Invitation & Interactive Experiences) Routes ----------
+
+app.get('/api/khaas-pal/invitations', (req: Request, res: Response) => {
+  try {
+    const scope = resolveFinanceOwnerScope(req, res, false);
+    const invitations = listKhaasPalForScope(scope);
+    res.json({ invitations });
+  } catch (err) {
+    console.error('Khaas Pal GET /invitations error:', err);
+    res.status(500).json({ error: 'Unable to load Khaas Pal invitations.' });
+  }
+});
+
+app.post('/api/khaas-pal/invitations', (req: Request, res: Response) => {
+  try {
+    const scope = resolveFinanceOwnerScope(req, res, true);
+    const { invitation } = req.body as { invitation?: Record<string, unknown> };
+    if (!invitation || typeof invitation !== 'object' || Array.isArray(invitation)) {
+      res.status(400).json({ error: 'Invitation payload is required.' });
+      return;
+    }
+    const saved = upsertKhaasPalForScope(scope, invitation);
+    res.json({ invitation: saved });
+  } catch (err) {
+    console.error('Khaas Pal POST /invitations error:', err);
+    res.status(500).json({ error: 'Unable to save Khaas Pal invitation.' });
+  }
+});
+
+app.delete('/api/khaas-pal/invitations/:id', (req: Request, res: Response) => {
+  try {
+    const scope = resolveFinanceOwnerScope(req, res, false);
+    const id = String(req.params.id || '').trim();
+    if (!id) {
+      res.status(400).json({ error: 'Invitation ID is required.' });
+      return;
+    }
+    const removed = deleteKhaasPalForScope(scope, id);
+    res.json({ ok: true, removed });
+  } catch (err) {
+    console.error('Khaas Pal DELETE /invitations error:', err);
+    res.status(500).json({ error: 'Unable to delete Khaas Pal invitation.' });
+  }
+});
+
+app.get('/api/khaas-pal/shared/:shareCode', (req: Request, res: Response) => {
+  try {
+    const shareCode = String(req.params.shareCode || '').trim();
+    if (!/^[a-zA-Z0-9_-]{3,80}$/.test(shareCode)) {
+      res.status(400).json({ error: 'Invalid invitation share code.' });
+      return;
+    }
+    const found =
+      getSharedKhaasPalByCode(shareCode) ??
+      DEMO_KHAAS_PAL_INVITATIONS.find((d) => d.shareCode === shareCode) ??
+      null;
+    if (!found) {
+      res.status(404).json({ error: 'Invitation not found.' });
+      return;
+    }
+    res.json({ invitation: found });
+  } catch (err) {
+    console.error('Khaas Pal GET /shared error:', err);
+    res.status(500).json({ error: 'Unable to load shared invitation.' });
+  }
+});
+
+app.post('/api/khaas-pal/shared/:shareCode/rsvp', (req: Request, res: Response) => {
+  try {
+    const shareCode = String(req.params.shareCode || '').trim();
+    const { status } = req.body as { status?: string };
+    if (
+      status !== 'accepted' &&
+      status !== 'maybe' &&
+      status !== 'declined' &&
+      status !== 'pending'
+    ) {
+      res.status(400).json({ error: 'Valid RSVP status is required.' });
+      return;
+    }
+    const updated = respondSharedKhaasPalRsvp(shareCode, status);
+    if (!updated) {
+      const demo = DEMO_KHAAS_PAL_INVITATIONS.find((d) => d.shareCode === shareCode);
+      if (demo) {
+        res.json({
+          invitation: {
+            ...demo,
+            rsvpStatus: status,
+            rsvpRespondedAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+        });
+        return;
+      }
+      res.status(404).json({ error: 'Invitation not found.' });
+      return;
+    }
+    res.json({ invitation: updated });
+  } catch (err) {
+    console.error('Khaas Pal POST /shared/rsvp error:', err);
+    res.status(500).json({ error: 'Unable to record RSVP response.' });
   }
 });
 

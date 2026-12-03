@@ -316,6 +316,8 @@ export function buildPersonalisedAudioDigest(
         return copy.messageWatch;
       case 'family_connect':
         return 'Family Connect';
+      case 'khaas_pal':
+        return 'Khaas Pal';
       default:
         if (featureId.startsWith('custom:')) {
           const id = featureId.slice('custom:'.length);

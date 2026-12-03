@@ -109,7 +109,8 @@ export type ScreenName =
   | 'offerbox'
   | 'offerbox-detail'
   | 'hidden-features'
-  | 'sponsored-store';
+  | 'sponsored-store'
+  | 'khaas-pal';
 
 export interface NavEntry {
   screen: ScreenName;
@@ -122,6 +123,8 @@ export interface NavEntry {
   offerId?: string;
   moneyTab?: MoneyTabFilter;
   sponsoredBrandId?: string;
+  khaasPalId?: string;
+  khaasPalTab?: 'received' | 'create' | 'sent';
 }
 
 export type GmailConnectionMode = 'disconnected' | 'demo_simulated' | 'oauth_live';
@@ -652,7 +655,8 @@ export type BuiltInHomeFeatureId =
   | 'saved_messages'
   | 'spam_messages'
   | 'message_watch'
-  | 'family_connect';
+  | 'family_connect'
+  | 'khaas_pal';
 
 export type HomeFeatureId = BuiltInHomeFeatureId | `custom:${string}`;
 
@@ -788,3 +792,139 @@ export interface AudioDigestItem {
   isUrgentOrUnread?: boolean;
   navigateTarget?: NavEntry;
 }
+
+export type KhaasPalExperienceType =
+  | 'invitation'
+  | 'greeting'
+  | 'celebration'
+  | 'surprise_message'
+  | 'memory'
+  | 'event_page';
+
+export type KhaasPalCategoryId =
+  | 'birthday'
+  | 'wedding'
+  | 'engagement'
+  | 'anniversary'
+  | 'housewarming'
+  | 'party'
+  | 'graduation'
+  | 'festival'
+  | 'custom';
+
+export type KhaasPalFilterTab =
+  | 'all'
+  | 'birthdays'
+  | 'weddings'
+  | 'anniversaries'
+  | 'housewarming'
+  | 'other';
+
+export type KhaasPalInteractionStyle =
+  | 'open_envelope'
+  | 'reveal_surprise'
+  | 'event_countdown'
+  | 'elegant_card'
+  | 'photo_memory';
+
+export type KhaasPalRsvpStatus = 'pending' | 'accepted' | 'maybe' | 'declined';
+
+export type KhaasPalThemeColorId =
+  | 'lavender_peach'
+  | 'royal_gold'
+  | 'rose_blush'
+  | 'saffron_warm'
+  | 'emerald_festive'
+  | 'midnight_plum';
+
+export interface KhaasPalCategoryMeta {
+  id: KhaasPalCategoryId;
+  label: string;
+  shortLabel: string;
+  filterGroup: Exclude<KhaasPalFilterTab, 'all'>;
+  tagline: string;
+  defaultTitle: string;
+  defaultTheme: KhaasPalThemeColorId;
+  defaultInteraction: KhaasPalInteractionStyle;
+  badgeEmoji: string;
+}
+
+export interface KhaasPalThemeOption {
+  id: KhaasPalThemeColorId;
+  label: string;
+  bgClass: string;
+  cardBgHex: string;
+  accentHex: string;
+  borderHex: string;
+  textHex: string;
+  badgeClass: string;
+}
+
+export interface KhaasPalTemplate {
+  id: string;
+  category: KhaasPalCategoryId;
+  name: string;
+  subtitle: string;
+  previewHint: string;
+  recommendedTheme: KhaasPalThemeColorId;
+  recommendedInteraction: KhaasPalInteractionStyle;
+  defaultMessage: string;
+  decorativeStyle: 'confetti' | 'mandala' | 'floral' | 'lantern' | 'sparkles' | 'polaroid' | 'minimal';
+}
+
+export interface KhaasPalInteractionOption {
+  id: KhaasPalInteractionStyle;
+  title: string;
+  description: string;
+  availableFor: KhaasPalCategoryId[];
+}
+
+export interface KhaasPalInvitation {
+  id: string;
+  shareCode: string;
+  experienceType: KhaasPalExperienceType;
+  boxType: 'received' | 'sent' | 'draft';
+  category: KhaasPalCategoryId;
+  categoryLabel: string;
+  templateId: string;
+  templateName: string;
+  interactionStyle: KhaasPalInteractionStyle;
+  themeColor: KhaasPalThemeColorId;
+  hostName: string;
+  guestName?: string;
+  eventTitle: string;
+  eventDate: string;
+  eventTime?: string;
+  venue: string;
+  personalMessage: string;
+  additionalInfo?: string;
+  photoDataUrl?: string;
+  photoCaption?: string;
+  recipientContact?: string;
+  sentChannel?: 'vaanisetu' | 'link' | 'whatsapp' | 'email';
+  rsvpStatus: KhaasPalRsvpStatus;
+  rsvpRespondedAt?: string;
+  openedAt?: string;
+  receivedDateLabel: string;
+  isPinnedHomeNotification?: boolean;
+  isHomeNotificationDismissed?: boolean;
+  isDemo: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface KhaasPalContactSuggestion {
+  id: string;
+  name: string;
+  contactLabel: string;
+  source: string;
+}
+
+export interface KhaasPalFutureModule {
+  id: string;
+  type: Exclude<KhaasPalExperienceType, 'invitation'>;
+  title: string;
+  subtitle: string;
+  statusLabel: string;
+}
+

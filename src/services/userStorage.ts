@@ -6,6 +6,7 @@ import type {
   GmailEmailItem,
   HomeFeatureId,
   IngestedFinanceMessage,
+  KhaasPalInvitation,
   MobileRechargeRecord,
   PaymentOfferRecord,
   SmartExpenseTrackingState,
@@ -669,3 +670,40 @@ export function saveSavedGmailSnapshotsForUser(
     // Ignore storage quota issues
   }
 }
+
+const KHAAS_PAL_ITEMS_PREFIX = 'vaanisetu_khaas_pal_items_v1';
+
+export function loadKhaasPalItemsForUser(scope: string): KhaasPalInvitation[] {
+  try {
+    const raw = window.localStorage.getItem(`${KHAAS_PAL_ITEMS_PREFIX}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is KhaasPalInvitation =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as KhaasPalInvitation).id === 'string' &&
+          typeof (item as KhaasPalInvitation).eventTitle === 'string'
+      )
+      .slice(0, 200);
+  } catch {
+    return [];
+  }
+}
+
+export function saveKhaasPalItemsForUser(
+  scope: string,
+  items: KhaasPalInvitation[]
+): void {
+  try {
+    window.localStorage.setItem(
+      `${KHAAS_PAL_ITEMS_PREFIX}::${scope}`,
+      JSON.stringify(items.slice(0, 200))
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+

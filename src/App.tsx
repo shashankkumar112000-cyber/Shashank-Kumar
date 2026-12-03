@@ -32,6 +32,8 @@ import type {
   GmailEmailItem,
   IncomingPaymentNotificationPayload,
   IngestedFinanceMessage,
+  KhaasPalInvitation,
+  KhaasPalRsvpStatus,
   LanguageCode,
   MessageCategory,
   MessageHomeVisibilityState,
@@ -62,6 +64,7 @@ import {
   SUPPORTED_LANGUAGES,
   getUiCopy,
 } from './data/demoData';
+import { DEMO_KHAAS_PAL_INVITATIONS } from './data/demoKhaasPal';
 import {
   DEFAULT_FIREBASE_APP_NAME,
   connectGmailAccountOAuth,
@@ -93,6 +96,7 @@ import {
   subscribeAutoPaySettings,
   subscribeCustomTrackers,
   subscribeGmailAccounts,
+  subscribeKhaasPalItems,
   subscribeMobileRecharges,
   subscribePaymentOffers,
   subscribeSmartExpenseConfig,
@@ -102,6 +106,7 @@ import {
   syncAutoPayMandatesToFirestore,
   syncCustomTrackersToFirestore,
   syncGmailAccountsToFirestore,
+  syncKhaasPalItemsToFirestore,
   syncMobileRechargesToFirestore,
   syncPaymentOffersToFirestore,
   syncSmartExpensesToFirestore,
@@ -121,6 +126,7 @@ import {
   loadHiddenFeaturesForUser,
   loadHiddenOfferIdsForUser,
   loadIngestedFinanceMessagesForUser,
+  loadKhaasPalItemsForUser,
   loadManualSpamIdsForUser,
   loadPinnedHomeMessageIdForUser,
   loadReadNewsletterIdsForUser,
@@ -140,6 +146,7 @@ import {
   saveHiddenFeaturesForUser,
   saveHiddenOfferIdsForUser,
   saveIngestedFinanceMessagesForUser,
+  saveKhaasPalItemsForUser,
   saveManualSpamIdsForUser,
   savePinnedHomeMessageIdForUser,
   saveReadNewsletterIdsForUser,
@@ -187,6 +194,18 @@ import {
   saveAutoPaySettingsToBackend,
   syncFinanceRecordsToBackend,
 } from './services/financeClient';
+import {
+  deleteKhaasPalInvitationOnBackend,
+  fetchBackendKhaasPalInvitations,
+  fetchSharedKhaasPalByCode,
+  saveKhaasPalInvitationOnBackend,
+  submitSharedKhaasPalRsvp,
+} from './services/khaasPalClient';
+import {
+  clearInviteCodeFromLocation,
+  extractInviteCodeFromLocation,
+  mergeKhaasPalInvitations,
+} from './services/khaasPalUtils';
 import {
   GmailAuthError,
   fetchLiveGmailMessages,
@@ -357,6 +376,16 @@ const GmailScreen = lazy(() =>
 const GmailDetailScreen = lazy(() =>
   import('./components/GmailDetailScreen').then((m) => ({
     default: m.GmailDetailScreen,
+  }))
+);
+const KhaasPalScreen = lazy(() =>
+  import('./components/KhaasPalScreen').then((m) => ({
+    default: m.KhaasPalScreen,
+  }))
+);
+const KhaasPalInteractiveExperience = lazy(() =>
+  import('./components/KhaasPalInteractiveExperience').then((m) => ({
+    default: m.KhaasPalInteractiveExperience,
   }))
 );
 
@@ -1122,6 +1151,7 @@ export default function App() {
     setStoredAutoPayMandates(loadStoredAutoPayMandatesForUser(nextScope));
     setStoredMobileRecharges(loadStoredMobileRechargesForUser(nextScope));
     setStoredPaymentOffers(loadStoredPaymentOffersForUser(nextScope));
+    setStoredKhaasPalItems(loadKhaasPalItemsForUser(nextScope));
     if (digestStatusRef.current !== 'idle') {
       stopAudioDigest();
     }
@@ -1188,6 +1218,11 @@ export default function App() {
   const [storedPaymentOffers, setStoredPaymentOffers] = useState<PaymentOfferRecord[]>(() =>
     loadStoredPaymentOffersForUser('guest')
   );
+  const [storedKhaasPalItems, setStoredKhaasPalItems] = useState<KhaasPalInvitation[]>(() =>
+    loadKhaasPalItemsForUser('guest')
+  );
+  const [activeKhaasPalInvitationId, setActiveKhaasPalInvitationId] = useState<string | null>(null);
+  const [sharedModalInvitation, setSharedModalInvitation] = useState<KhaasPalInvitation | null>(null);
   const backendFinanceHydratedRef = useRef(false);
   const lastBackendFinanceSyncSigRef = useRef('');
 
@@ -1825,6 +1860,7 @@ export default function App() {
     autoPayMandates: false,
     mobileRecharges: false,
     paymentOffers: false,
+    khaasPalItems: false,
   });
   const syncedSmartTxnIdsRef = useRef<Set<string>>(new Set());
   const syncedTrackerIdsRef = useRef<Set<string>>(new Set());
@@ -1833,6 +1869,7 @@ export default function App() {
   const syncedAutoPayMandateIdsRef = useRef<Set<string>>(new Set());
   const syncedMobileRechargeIdsRef = useRef<Set<string>>(new Set());
   const syncedPaymentOfferIdsRef = useRef<Set<string>>(new Set());
+  const syncedKhaasPalIdsRef = useRef<Set<string>>(new Set());
 
   const latestSyncSnapshotRef = useRef({
     language,
@@ -1857,6 +1894,7 @@ export default function App() {
     storedAutoPayMandates,
     storedMobileRecharges,
     storedPaymentOffers,
+    storedKhaasPalItems,
   });
   latestSyncSnapshotRef.current = {
     language,
@@ -1881,6 +1919,7 @@ export default function App() {
     storedAutoPayMandates,
     storedMobileRecharges,
     storedPaymentOffers,
+    storedKhaasPalItems,
   };
 
   useEffect(() => {
@@ -2131,6 +2170,28 @@ export default function App() {
   }, [storedPaymentOffers]);
 
   useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.khaasPalItems ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void syncKhaasPalItemsToFirestore(
+      uid,
+      storedKhaasPalItems,
+      syncedKhaasPalIdsRef.current
+    )
+      .then((nextIds) => {
+        syncedKhaasPalIdsRef.current = nextIds;
+      })
+      .catch((err) => {
+        console.error('Failed to sync Khaas Pal items to Firestore:', err);
+      });
+  }, [storedKhaasPalItems]);
+
+  useEffect(() => {
     const unsubscribeStandalone = subscribeStandaloneSpeechStart(() => {
       if (digestStatusRef.current === 'playing') {
         digestCancelSpeechRef.current = null;
@@ -2152,6 +2213,7 @@ export default function App() {
         autoPayMandates: false,
         mobileRecharges: false,
         paymentOffers: false,
+        khaasPalItems: false,
       };
       syncedSmartTxnIdsRef.current = new Set();
       syncedTrackerIdsRef.current = new Set();
@@ -2160,6 +2222,7 @@ export default function App() {
       syncedAutoPayMandateIdsRef.current = new Set();
       syncedMobileRechargeIdsRef.current = new Set();
       syncedPaymentOfferIdsRef.current = new Set();
+      syncedKhaasPalIdsRef.current = new Set();
     };
 
     const hydrateBackendSession = async (options?: { autoSyncConnected?: boolean }) => {
@@ -2603,6 +2666,38 @@ export default function App() {
         });
       });
 
+      const unsubKhaasPal = subscribeKhaasPalItems(uid, (remoteItems) => {
+        const wasReady = firestoreReadyRef.current.khaasPalItems;
+        firestoreReadyRef.current.khaasPalItems = true;
+        if (!wasReady && remoteItems.length === 0) {
+          const localItems = latestSyncSnapshotRef.current.storedKhaasPalItems;
+          if (localItems.length > 0) {
+            void syncKhaasPalItemsToFirestore(
+              uid,
+              localItems,
+              syncedKhaasPalIdsRef.current
+            )
+              .then((nextIds) => {
+                syncedKhaasPalIdsRef.current = nextIds;
+              })
+              .catch((err) => {
+                console.error('Failed to seed Khaas Pal items in Firestore:', err);
+              });
+            return;
+          }
+        }
+        syncedKhaasPalIdsRef.current = new Set(remoteItems.map((item) => item.id));
+        isApplyingFirestoreSnapshotRef.current = true;
+        setStoredKhaasPalItems((prev) => {
+          const merged = mergeKhaasPalInvitations(prev, remoteItems);
+          saveKhaasPalItemsForUser(nextScope, merged);
+          return merged;
+        });
+        queueMicrotask(() => {
+          isApplyingFirestoreSnapshotRef.current = false;
+        });
+      });
+
       firestoreUnsubsRef.current = [
         unsubPrefs,
         unsubSmartCfg,
@@ -2614,6 +2709,7 @@ export default function App() {
         unsubAutoPayMandates,
         unsubMobileRecharges,
         unsubPaymentOffers,
+        unsubKhaasPal,
       ];
     });
 
@@ -2663,6 +2759,33 @@ export default function App() {
         });
       }
     });
+
+    // Hydrate Khaas Pal invitations from backend and resolve any ?invite= deep link
+    void fetchBackendKhaasPalInvitations().then((remoteItems) => {
+      if (remoteItems.length > 0) {
+        const scope = userScopeRef.current;
+        setStoredKhaasPalItems((prev) => {
+          const next = mergeKhaasPalInvitations(prev, remoteItems);
+          saveKhaasPalItemsForUser(scope, next);
+          return next;
+        });
+      }
+    });
+
+    const inviteCode = extractInviteCodeFromLocation();
+    if (inviteCode) {
+      const localDemoMatch = DEMO_KHAAS_PAL_INVITATIONS.find(
+        (d) => d.shareCode === inviteCode || d.id === inviteCode
+      );
+      if (localDemoMatch) {
+        setSharedModalInvitation(localDemoMatch);
+      }
+      void fetchSharedKhaasPalByCode(inviteCode).then((sharedInv) => {
+        if (sharedInv) {
+          setSharedModalInvitation(sharedInv);
+        }
+      });
+    }
 
     const unsubscribe = initAuth(
       (user, token) => {
@@ -3415,7 +3538,9 @@ export default function App() {
         top.moneyTab === entry.moneyTab &&
         top.sponsoredBrandId === entry.sponsoredBrandId &&
         top.gmailEmailId === entry.gmailEmailId &&
-        top.gmailAccountId === entry.gmailAccountId
+        top.gmailAccountId === entry.gmailAccountId &&
+        top.khaasPalId === entry.khaasPalId &&
+        top.khaasPalTab === entry.khaasPalTab
       ) {
         return prev;
       }
@@ -3516,12 +3641,196 @@ export default function App() {
         | 'custom-space'
         | 'message-watch'
         | 'family-connect'
+        | 'khaas-pal'
         | 'newsletter-reader'
         | 'offerbox'
     ) => {
       pushScreen({ screen: target });
     },
     [pushScreen]
+  );
+
+  // Khaas Pal computed collections & interactive handlers
+  const khaasPalInvitations = useMemo(
+    () => mergeKhaasPalInvitations(DEMO_KHAAS_PAL_INVITATIONS, storedKhaasPalItems),
+    [storedKhaasPalItems]
+  );
+
+  const khaasPalPendingCount = useMemo(
+    () =>
+      khaasPalInvitations.filter(
+        (inv) => inv.boxType === 'received' && inv.rsvpStatus === 'pending'
+      ).length,
+    [khaasPalInvitations]
+  );
+
+  const pinnedKhaasPalInvitations = useMemo(
+    () =>
+      khaasPalInvitations.filter(
+        (inv) => inv.isPinnedHomeNotification && !inv.isHomeNotificationDismissed
+      ),
+    [khaasPalInvitations]
+  );
+
+  const recentKhaasPalSenders = useMemo(
+    () => Array.from(new Set(mereMessages.map((m) => m.sender))).slice(0, 6),
+    [mereMessages]
+  );
+
+  const defaultKhaasPalHostName = useMemo(
+    () =>
+      sessionInfo?.user?.displayName ||
+      gmailAccounts[0]?.displayName ||
+      '',
+    [sessionInfo?.user?.displayName, gmailAccounts]
+  );
+
+  const activeKhaasPalInvitation = useMemo(() => {
+    if (sharedModalInvitation) return sharedModalInvitation;
+    if (!activeKhaasPalInvitationId) return null;
+    return (
+      khaasPalInvitations.find((inv) => inv.id === activeKhaasPalInvitationId) ?? null
+    );
+  }, [sharedModalInvitation, activeKhaasPalInvitationId, khaasPalInvitations]);
+
+  const handleSaveKhaasPalInvitation = useCallback(
+    async (inv: KhaasPalInvitation) => {
+      const scope = userScopeRef.current;
+      setStoredKhaasPalItems((prev) => {
+        const next = mergeKhaasPalInvitations(prev, [inv]);
+        saveKhaasPalItemsForUser(scope, next);
+        return next;
+      });
+      await saveKhaasPalInvitationOnBackend(inv);
+    },
+    []
+  );
+
+  const handleKhaasPalRsvp = useCallback(
+    async (invitationId: string, status: KhaasPalRsvpStatus) => {
+      const nowIso = new Date().toISOString();
+      const target =
+        khaasPalInvitations.find((inv) => inv.id === invitationId) ??
+        (sharedModalInvitation?.id === invitationId ? sharedModalInvitation : undefined);
+      if (!target) return;
+
+      const updated: KhaasPalInvitation = {
+        ...target,
+        rsvpStatus: status,
+        rsvpRespondedAt: nowIso,
+        updatedAt: nowIso,
+      };
+
+      const scope = userScopeRef.current;
+      setStoredKhaasPalItems((prev) => {
+        const next = mergeKhaasPalInvitations(prev, [updated]);
+        saveKhaasPalItemsForUser(scope, next);
+        return next;
+      });
+      if (sharedModalInvitation?.id === invitationId) {
+        setSharedModalInvitation(updated);
+      }
+
+      if (target.shareCode) {
+        void submitSharedKhaasPalRsvp(target.shareCode, status);
+      }
+      void saveKhaasPalInvitationOnBackend(updated);
+
+      const label =
+        status === 'accepted'
+          ? 'Invitation accepted!'
+          : status === 'maybe'
+            ? 'Marked as Maybe Later.'
+            : 'Invitation declined.';
+      showToast(label);
+    },
+    [khaasPalInvitations, sharedModalInvitation, showToast]
+  );
+
+  const handleMarkKhaasPalOpened = useCallback(
+    (invitationId: string) => {
+      const target = khaasPalInvitations.find((inv) => inv.id === invitationId);
+      if (!target || target.openedAt) return;
+      const nowIso = new Date().toISOString();
+      const updated: KhaasPalInvitation = {
+        ...target,
+        openedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      const scope = userScopeRef.current;
+      setStoredKhaasPalItems((prev) => {
+        const next = mergeKhaasPalInvitations(prev, [updated]);
+        saveKhaasPalItemsForUser(scope, next);
+        return next;
+      });
+      void saveKhaasPalInvitationOnBackend(updated);
+    },
+    [khaasPalInvitations]
+  );
+
+  const handleDeleteKhaasPalInvitation = useCallback(
+    async (invitationId: string) => {
+      const scope = userScopeRef.current;
+      setStoredKhaasPalItems((prev) => {
+        const next = prev.filter((item) => item.id !== invitationId);
+        saveKhaasPalItemsForUser(scope, next);
+        return next;
+      });
+      await deleteKhaasPalInvitationOnBackend(invitationId);
+      showToast('Invitation deleted.');
+    },
+    [showToast]
+  );
+
+  const handleToggleKhaasPalHomePin = useCallback(
+    (invitationId: string) => {
+      const target = khaasPalInvitations.find((inv) => inv.id === invitationId);
+      if (!target) return;
+      const currentlyVisibleOnHome =
+        Boolean(target.isPinnedHomeNotification) && !target.isHomeNotificationDismissed;
+      const nowIso = new Date().toISOString();
+      const updated: KhaasPalInvitation = {
+        ...target,
+        isPinnedHomeNotification: !currentlyVisibleOnHome,
+        isHomeNotificationDismissed: currentlyVisibleOnHome,
+        updatedAt: nowIso,
+      };
+      const scope = userScopeRef.current;
+      setStoredKhaasPalItems((prev) => {
+        const next = mergeKhaasPalInvitations(prev, [updated]);
+        saveKhaasPalItemsForUser(scope, next);
+        return next;
+      });
+      void saveKhaasPalInvitationOnBackend(updated);
+      showToast(
+        currentlyVisibleOnHome
+          ? 'Removed from Home Screen.'
+          : 'Pinned to Home Screen as special invitation!'
+      );
+    },
+    [khaasPalInvitations, showToast]
+  );
+
+  const handleDismissKhaasPalNotification = useCallback(
+    (invitationId: string) => {
+      const target = khaasPalInvitations.find((inv) => inv.id === invitationId);
+      if (!target) return;
+      const nowIso = new Date().toISOString();
+      const updated: KhaasPalInvitation = {
+        ...target,
+        isHomeNotificationDismissed: true,
+        updatedAt: nowIso,
+      };
+      const scope = userScopeRef.current;
+      setStoredKhaasPalItems((prev) => {
+        const next = mergeKhaasPalInvitations(prev, [updated]);
+        saveKhaasPalItemsForUser(scope, next);
+        return next;
+      });
+      void saveKhaasPalInvitationOnBackend(updated);
+      showToast('Dismissed from Home Screen. Invitation remains in Khaas Pal.');
+    },
+    [khaasPalInvitations, showToast]
   );
 
   const handleOpenSponsoredStore = useCallback(
@@ -4429,6 +4738,8 @@ export default function App() {
         return copy.messageWatch;
       case 'family-connect':
         return 'Family Connect';
+      case 'khaas-pal':
+        return 'Khaas Pal';
       case 'newsletter-reader':
         return 'Newsletter Padhein';
       case 'newsletter-detail':
@@ -4788,6 +5099,9 @@ export default function App() {
               smsMode={smsMode}
               pinnedMessage={pinnedHomeMessage}
               financeReminders={financeReminders}
+              khaasPalPendingCount={khaasPalPendingCount}
+              khaasPalTotalCount={khaasPalInvitations.length}
+              pinnedKhaasPalInvitations={pinnedKhaasPalInvitations}
               onStartVoice={handleHomeStartVoice}
               onStartTyping={handleHomeStartTyping}
               onRunExampleQuestion={handleHomeRunExampleQuestion}
@@ -4796,6 +5110,8 @@ export default function App() {
               onDismissPinnedMessage={handleHomeDismissPinnedMessage}
               onOpenFinanceTab={(tab) => pushScreen({ screen: 'money-summary', moneyTab: tab })}
               onDismissFinanceReminder={handleDismissFinanceReminder}
+              onOpenKhaasPalInvitation={(invId) => setActiveKhaasPalInvitationId(invId)}
+              onDismissKhaasPalNotification={handleDismissKhaasPalNotification}
               onHideFeature={handleHomeHideFeature}
               onOpenSponsoredStore={handleOpenSponsoredStore}
               onNavigate={handleHomeNavigate}
@@ -5369,6 +5685,20 @@ export default function App() {
             />
           )}
 
+          {currentScreen === 'khaas-pal' && (
+            <KhaasPalScreen
+              invitations={khaasPalInvitations}
+              initialTab={currentEntry.khaasPalTab ?? 'received'}
+              defaultHostName={defaultKhaasPalHostName}
+              recentSenders={recentKhaasPalSenders}
+              onOpenInvitation={(invId) => setActiveKhaasPalInvitationId(invId)}
+              onSaveCreatedInvitation={handleSaveKhaasPalInvitation}
+              onDeleteInvitation={handleDeleteKhaasPalInvitation}
+              onToggleHomePin={handleToggleKhaasPalHomePin}
+              onNotify={showToast}
+            />
+          )}
+
           {currentScreen === 'newsletter-reader' && (
             <NewsletterScreen
               gmailMode={gmailMode}
@@ -5604,6 +5934,25 @@ export default function App() {
               saveAudioDigestPlayedIdsForUser(userScopeRef.current, []);
               showToast('Listening history cleared for replay');
             }}
+          />
+        </Suspense>
+      )}
+      {/* Khaas Pal Interactive Digital Invitation Experience Modal / Deep-Link Viewer */}
+      {activeKhaasPalInvitation && (
+        <Suspense fallback={null}>
+          <KhaasPalInteractiveExperience
+            invitation={activeKhaasPalInvitation}
+            mode={sharedModalInvitation ? 'shared' : 'modal'}
+            onClose={() => {
+              setActiveKhaasPalInvitationId(null);
+              if (sharedModalInvitation) {
+                setSharedModalInvitation(null);
+                clearInviteCodeFromLocation();
+              }
+            }}
+            onRsvp={handleKhaasPalRsvp}
+            onMarkOpened={handleMarkKhaasPalOpened}
+            onNotify={showToast}
           />
         </Suspense>
       )}

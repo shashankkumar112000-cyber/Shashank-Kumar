@@ -24,6 +24,12 @@ import type {
   DetectedNotificationTransaction,
   FinanceSourceChannel,
   HomeFeatureId,
+  KhaasPalCategoryId,
+  KhaasPalExperienceType,
+  KhaasPalInteractionStyle,
+  KhaasPalInvitation,
+  KhaasPalRsvpStatus,
+  KhaasPalThemeColorId,
   LanguageCode,
   MessageCategory,
   MessageWatchAlert,
@@ -123,6 +129,52 @@ const ALLOWED_OFFER_STATUSES = new Set<PaymentOfferStatus>([
   'expiring_soon',
   'expired',
   'unknown_expiry',
+]);
+const ALLOWED_KP_EXPERIENCE_TYPES = new Set<KhaasPalExperienceType>([
+  'invitation',
+  'greeting',
+  'celebration',
+  'surprise_message',
+  'memory',
+  'event_page',
+]);
+const ALLOWED_KP_CATEGORIES = new Set<KhaasPalCategoryId>([
+  'birthday',
+  'wedding',
+  'engagement',
+  'anniversary',
+  'housewarming',
+  'party',
+  'graduation',
+  'festival',
+  'custom',
+]);
+const ALLOWED_KP_INTERACTIONS = new Set<KhaasPalInteractionStyle>([
+  'open_envelope',
+  'reveal_surprise',
+  'event_countdown',
+  'elegant_card',
+  'photo_memory',
+]);
+const ALLOWED_KP_THEMES = new Set<KhaasPalThemeColorId>([
+  'lavender_peach',
+  'royal_gold',
+  'rose_blush',
+  'saffron_warm',
+  'emerald_festive',
+  'midnight_plum',
+]);
+const ALLOWED_KP_RSVP = new Set<KhaasPalRsvpStatus>([
+  'pending',
+  'accepted',
+  'maybe',
+  'declined',
+]);
+const ALLOWED_KP_CHANNELS = new Set<'vaanisetu' | 'link' | 'whatsapp' | 'email'>([
+  'vaanisetu',
+  'link',
+  'whatsapp',
+  'email',
 ]);
 
 // Lightweight client-side caches keyed by UID/path to eliminate redundant pre-write getDoc reads
@@ -1667,3 +1719,205 @@ export async function syncPaymentOffersToFirestore(
   await Promise.all(tasks);
   return new Set(nextMap.keys());
 }
+
+function sanitizeKhaasPalPhotoStr(val: unknown): string | null {
+  if (typeof val !== 'string') return null;
+  const trimmed = val.trim();
+  if (
+    trimmed.length <= 225000 &&
+    /^data:image\/(png|jpeg|jpg|webp);base64,[a-zA-Z0-9+/=]+$/.test(trimmed)
+  ) {
+    return trimmed;
+  }
+  return null;
+}
+
+function buildKhaasPalUpdatePayload(item: KhaasPalInvitation, docId: string) {
+  const sentChan =
+    item.sentChannel && ALLOWED_KP_CHANNELS.has(item.sentChannel) ? item.sentChannel : null;
+  return {
+    shareCode: truncateStr(item.shareCode || docId, 80, docId),
+    experienceType: ALLOWED_KP_EXPERIENCE_TYPES.has(item.experienceType)
+      ? item.experienceType
+      : 'invitation',
+    boxType: item.boxType === 'received' || item.boxType === 'draft' ? item.boxType : 'sent',
+    category: ALLOWED_KP_CATEGORIES.has(item.category) ? item.category : 'custom',
+    categoryLabel: truncateStr(item.categoryLabel, 64, 'Custom Invitation'),
+    templateId: truncateStr(item.templateId, 64, 'custom-heartfelt-envelope'),
+    templateName: truncateStr(item.templateName, 80, 'Heartfelt Keepsake Envelope'),
+    interactionStyle: ALLOWED_KP_INTERACTIONS.has(item.interactionStyle)
+      ? item.interactionStyle
+      : 'open_envelope',
+    themeColor: ALLOWED_KP_THEMES.has(item.themeColor) ? item.themeColor : 'lavender_peach',
+    hostName: truncateStr(item.hostName, 100, 'VaaniSetu Host'),
+    guestName: sanitizeNullableStr(item.guestName, 100),
+    eventTitle: truncateStr(item.eventTitle, 140, 'Special Celebration'),
+    eventDate: truncateStr(item.eventDate, 32, '2026-12-15'),
+    eventTime: sanitizeNullableStr(item.eventTime, 32),
+    venue: truncateStr(item.venue, 180, 'To be announced'),
+    personalMessage: truncateStr(item.personalMessage, 1500, ''),
+    additionalInfo: sanitizeNullableStr(item.additionalInfo, 400),
+    photoDataUrl: sanitizeKhaasPalPhotoStr(item.photoDataUrl),
+    photoCaption: sanitizeNullableStr(item.photoCaption, 140),
+    recipientContact: sanitizeNullableStr(item.recipientContact, 140),
+    sentChannel: sentChan,
+    rsvpStatus: ALLOWED_KP_RSVP.has(item.rsvpStatus) ? item.rsvpStatus : 'pending',
+    rsvpRespondedAt: sanitizeNullableStr(item.rsvpRespondedAt, 64),
+    openedAt: sanitizeNullableStr(item.openedAt, 64),
+    receivedDateLabel: truncateStr(item.receivedDateLabel, 64, 'Today'),
+    isPinnedHomeNotification: Boolean(item.isPinnedHomeNotification),
+    isHomeNotificationDismissed: Boolean(item.isHomeNotificationDismissed),
+  };
+}
+
+export function subscribeKhaasPalItems(
+  uid: string,
+  onData: (items: KhaasPalInvitation[]) => void
+): Unsubscribe {
+  ensureTrackingUid(uid);
+  const path = `users/${uid}/khaasPalItems`;
+  const q = query(collection(db, 'users', uid, 'khaasPalItems'), where('ownerId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const nowIso = new Date().toISOString();
+      const list: KhaasPalInvitation[] = snap.docs.map((d) => {
+        const data = d.data();
+        const docId = sanitizeId(String(data.id ?? d.id), 'kp');
+        const sentChanRaw = typeof data.sentChannel === 'string' ? data.sentChannel : '';
+        const record: KhaasPalInvitation = {
+          id: docId,
+          shareCode: String(data.shareCode ?? docId),
+          experienceType: ALLOWED_KP_EXPERIENCE_TYPES.has(
+            data.experienceType as KhaasPalExperienceType
+          )
+            ? (data.experienceType as KhaasPalExperienceType)
+            : 'invitation',
+          boxType:
+            data.boxType === 'received' || data.boxType === 'draft' ? data.boxType : 'sent',
+          category: ALLOWED_KP_CATEGORIES.has(data.category as KhaasPalCategoryId)
+            ? (data.category as KhaasPalCategoryId)
+            : 'custom',
+          categoryLabel: String(data.categoryLabel ?? 'Special Invitation'),
+          templateId: String(data.templateId ?? 'custom-heartfelt-envelope'),
+          templateName: String(data.templateName ?? 'Heartfelt Keepsake Envelope'),
+          interactionStyle: ALLOWED_KP_INTERACTIONS.has(
+            data.interactionStyle as KhaasPalInteractionStyle
+          )
+            ? (data.interactionStyle as KhaasPalInteractionStyle)
+            : 'open_envelope',
+          themeColor: ALLOWED_KP_THEMES.has(data.themeColor as KhaasPalThemeColorId)
+            ? (data.themeColor as KhaasPalThemeColorId)
+            : 'lavender_peach',
+          hostName: String(data.hostName ?? 'VaaniSetu Host'),
+          guestName: typeof data.guestName === 'string' ? data.guestName : undefined,
+          eventTitle: String(data.eventTitle ?? 'Special Celebration'),
+          eventDate: String(data.eventDate ?? ''),
+          eventTime: typeof data.eventTime === 'string' ? data.eventTime : undefined,
+          venue: String(data.venue ?? ''),
+          personalMessage: String(data.personalMessage ?? ''),
+          additionalInfo:
+            typeof data.additionalInfo === 'string' ? data.additionalInfo : undefined,
+          photoDataUrl: sanitizeKhaasPalPhotoStr(data.photoDataUrl) ?? undefined,
+          photoCaption: typeof data.photoCaption === 'string' ? data.photoCaption : undefined,
+          recipientContact:
+            typeof data.recipientContact === 'string' ? data.recipientContact : undefined,
+          sentChannel: ALLOWED_KP_CHANNELS.has(
+            sentChanRaw as 'vaanisetu' | 'link' | 'whatsapp' | 'email'
+          )
+            ? (sentChanRaw as 'vaanisetu' | 'link' | 'whatsapp' | 'email')
+            : undefined,
+          rsvpStatus: ALLOWED_KP_RSVP.has(data.rsvpStatus as KhaasPalRsvpStatus)
+            ? (data.rsvpStatus as KhaasPalRsvpStatus)
+            : 'pending',
+          rsvpRespondedAt:
+            typeof data.rsvpRespondedAt === 'string' ? data.rsvpRespondedAt : undefined,
+          openedAt: typeof data.openedAt === 'string' ? data.openedAt : undefined,
+          receivedDateLabel: String(data.receivedDateLabel ?? 'Today'),
+          isPinnedHomeNotification: Boolean(data.isPinnedHomeNotification),
+          isHomeNotificationDismissed: Boolean(data.isHomeNotificationDismissed),
+          isDemo: Boolean(data.isDemo),
+          createdAt: timestampToIso(data.createdAt, nowIso),
+          updatedAt: timestampToIso(data.updatedAt, nowIso),
+        };
+        recordSnapshotDocState(
+          `users/${uid}/khaasPalItems/${docId}`,
+          true,
+          JSON.stringify(buildKhaasPalUpdatePayload(record, docId))
+        );
+        return record;
+      });
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function syncKhaasPalItemsToFirestore(
+  uid: string,
+  items: KhaasPalInvitation[],
+  prevIds: Set<string>
+): Promise<Set<string>> {
+  if (!isFirestoreSessionReady(uid)) return prevIds;
+  ensureTrackingUid(uid);
+  const nextMap = new Map<string, KhaasPalInvitation>();
+  for (const item of items) {
+    nextMap.set(sanitizeId(item.id, 'kp'), item);
+  }
+
+  const tasks: Array<Promise<void>> = [];
+
+  for (const oldId of prevIds) {
+    if (!nextMap.has(oldId)) {
+      const path = `users/${uid}/khaasPalItems/${oldId}`;
+      tasks.push(
+        (async () => {
+          try {
+            await deleteDoc(doc(db, 'users', uid, 'khaasPalItems', oldId));
+            clearDeletedDocState(path);
+          } catch (error) {
+            handleFirestoreError(error, OperationType.DELETE, path);
+          }
+        })()
+      );
+    }
+  }
+
+  for (const [docId, record] of nextMap.entries()) {
+    const path = `users/${uid}/khaasPalItems/${docId}`;
+    const ref = doc(db, 'users', uid, 'khaasPalItems', docId);
+    const mutable = buildKhaasPalUpdatePayload(record, docId);
+    const signature = JSON.stringify(mutable);
+    tasks.push(
+      (async () => {
+        try {
+          await writeDocumentOptimized(
+            path,
+            ref,
+            {
+              ownerId: uid,
+              id: docId,
+              ...mutable,
+              isDemo: Boolean(record.isDemo),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            {
+              ...mutable,
+              updatedAt: serverTimestamp(),
+            },
+            signature
+          );
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, path);
+        }
+      })()
+    );
+  }
+
+  await Promise.all(tasks);
+  return new Set(nextMap.keys());
+}
+
