@@ -1,8 +1,10 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { APIProvider } from '@vis.gl/react-google-maps';
 import {
   AlertCircle,
   ArrowLeft,
   CalendarClock,
+  Compass,
   EyeOff,
   Globe,
   History,
@@ -252,6 +254,7 @@ import {
   type AudioDigestStatus,
 } from './components/AudioDigestPlayerBar';
 import { VaaniSetuLogo } from './components/VaaniSetuLogo';
+import { getGoogleMapsApiKey } from './services/googleMapsHelper';
 
 const VoiceAssistantModal = lazy(() =>
   import('./components/VoiceAssistantModal').then((m) => ({
@@ -388,6 +391,11 @@ const KhaasPalInteractiveExperience = lazy(() =>
     default: m.KhaasPalInteractiveExperience,
   }))
 );
+const MapsExplorerScreen = lazy(() =>
+  import('./components/MapsExplorerScreen').then((m) => ({
+    default: m.MapsExplorerScreen,
+  }))
+);
 
 let cachedDemoNewslettersPromise: Promise<NewsletterItem[]> | null = null;
 function loadDemoNewslettersLazy(): Promise<NewsletterItem[]> {
@@ -423,6 +431,14 @@ const SIMULATED_SMS_STORAGE_KEY = 'vaanisetu_watch_sim_sms_v1';
 export default function App() {
   // Navigation stack preserves context on Back
   const [navStack, setNavStack] = useState<NavEntry[]>([{ screen: 'home' }]);
+  const googleMapsApiKey = getGoogleMapsApiKey();
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   // Preferences
   const [language, setLanguage] = useState<LanguageCode>('hinglish');
@@ -3644,6 +3660,7 @@ export default function App() {
         | 'khaas-pal'
         | 'newsletter-reader'
         | 'offerbox'
+        | 'maps-explorer'
     ) => {
       pushScreen({ screen: target });
     },
@@ -4756,6 +4773,8 @@ export default function App() {
       }
       case 'hidden-features':
         return 'Hidden Features';
+      case 'maps-explorer':
+        return 'Google Maps · Jagah & Raasta';
       default:
         return 'VaaniSetu';
     }
@@ -4833,8 +4852,25 @@ export default function App() {
     return false;
   };
 
-  return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col md:flex-row overflow-x-hidden">
+  const appShell = (
+    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+      {mapsQuotaExceeded && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+          <span>
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
+          </span>
+        </div>
+      )}
+      <div className="flex-1 flex flex-col md:flex-row overflow-x-hidden">
       {/* Desktop Sidebar Rail */}
       <aside className="hidden md:flex md:w-64 md:flex-col md:fixed md:inset-y-0 bg-white border-r border-slate-200 p-4 justify-between z-30">
         <div className="space-y-6">
@@ -4903,6 +4939,19 @@ export default function App() {
             <span className="truncate">
               {langMeta?.nativeName.split('·')[0].trim() ?? 'Language'}
             </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => pushScreen({ screen: 'maps-explorer' })}
+            className={`w-full min-h-[44px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors ${
+              currentScreen === 'maps-explorer'
+                ? 'bg-teal-50 text-teal-900'
+                : 'text-slate-700 hover:bg-slate-100'
+            }`}
+          >
+            <Compass className="w-4 h-4 text-slate-500" />
+            <span>Maps &amp; Places</span>
           </button>
 
           <button
@@ -5774,6 +5823,17 @@ export default function App() {
                 ] ?? VATIKA_SITAMARHI_BUSINESS
               }
               onBackHome={goHome}
+              onOpenFullMaps={(query) =>
+                pushScreen({ screen: 'maps-explorer', initialMapQuery: query })
+              }
+            />
+          )}
+
+          {currentScreen === 'maps-explorer' && (
+            <MapsExplorerScreen
+              initialQuery={currentEntry.initialMapQuery}
+              messages={mereMessages}
+              khaasPalInvitations={khaasPalInvitations}
             />
           )}
 
@@ -5956,6 +6016,22 @@ export default function App() {
           />
         </Suspense>
       )}
+      </div>
     </div>
+  );
+
+  if (!googleMapsApiKey) {
+    return appShell;
+  }
+
+  return (
+    <APIProvider
+      apiKey={googleMapsApiKey}
+      libraries={['places', 'routes', 'marker']}
+      region="IN"
+      language="en"
+    >
+      {appShell}
+    </APIProvider>
   );
 }

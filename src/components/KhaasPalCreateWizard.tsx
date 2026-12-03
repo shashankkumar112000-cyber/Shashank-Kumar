@@ -34,6 +34,7 @@ import {
   resizeUploadedInvitationPhoto,
 } from '../services/khaasPalUtils';
 import { KhaasPalInteractiveExperience } from './KhaasPalInteractiveExperience';
+import { VaaniPlaceAutocompleteInput } from './VaaniPlaceAutocompleteInput';
 
 interface KhaasPalCreateWizardProps {
   defaultHostName?: string;
@@ -466,17 +467,25 @@ export const KhaasPalCreateWizard: React.FC<KhaasPalCreateWizardProps> = ({
               />
             </label>
 
-            <label className="block space-y-1.5 sm:col-span-2">
-              <span className="text-xs font-bold text-slate-700">Venue *</span>
-              <input
-                type="text"
+            <div className="block space-y-1.5 sm:col-span-2">
+              <label htmlFor="kp-venue-input" className="block text-xs font-bold text-slate-700">
+                Venue *
+              </label>
+              <VaaniPlaceAutocompleteInput
+                inputId="kp-venue-input"
                 value={venue}
-                onChange={(e) => setVenue(e.target.value)}
-                placeholder="e.g. Rambagh Lawn, Jaipur"
-                maxLength={180}
-                className="w-full min-h-[44px] px-3.5 rounded-xl border border-slate-300 text-sm text-slate-900 bg-white"
+                onChangeValue={setVenue}
+                onSelectPlace={(place) => {
+                  const formatted =
+                    place.formattedAddress && !place.formattedAddress.startsWith(place.displayName)
+                      ? `${place.displayName}, ${place.formattedAddress}`
+                      : place.formattedAddress || place.displayName;
+                  setVenue(formatted.slice(0, 180));
+                }}
+                placeholder="Search venue or address (e.g. Rambagh Lawn, Jaipur)"
+                ariaLabel="Event venue"
               />
-            </label>
+            </div>
 
             <label className="block space-y-1.5 sm:col-span-2">
               <span className="text-xs font-bold text-slate-700">Personal Message *</span>

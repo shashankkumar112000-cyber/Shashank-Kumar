@@ -5,6 +5,7 @@ import {
   Bookmark,
   BookmarkCheck,
   CalendarClock,
+  Compass,
   Eye,
   EyeOff,
   Home,
@@ -146,6 +147,13 @@ export const HiddenFeaturesScreen: React.FC<HiddenFeaturesScreenProps> = ({
       description: 'Har khaas mauke ko banayein yaadgaar · Interactive digital invitations.',
       icon: <PartyPopper className="w-6 h-6 text-purple-700" />,
       iconBgClass: 'bg-purple-50 border-purple-200',
+    },
+    maps_explorer: {
+      id: 'maps_explorer',
+      title: 'Google Maps · Places & Directions',
+      description: 'Search places, discover nearby essentials, and get directions for events & trips.',
+      icon: <Compass className="w-6 h-6 text-teal-700" />,
+      iconBgClass: 'bg-teal-50 border-teal-200',
     },
   };
 

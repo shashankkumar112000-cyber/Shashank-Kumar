@@ -30,6 +30,7 @@ import {
   getRsvpStatusBadgeMeta,
   sanitizePhotoDataUrl,
 } from '../services/khaasPalUtils';
+import { VaaniPlaceMapCard } from './VaaniPlaceMapCard';
 
 interface KhaasPalInteractiveExperienceProps {
   invitation: KhaasPalInvitation;
@@ -62,6 +63,7 @@ export const KhaasPalInteractiveExperience: React.FC<KhaasPalInteractiveExperien
   const [isAnimatingOpen, setIsAnimatingOpen] = useState(false);
   const [rsvpBusy, setRsvpBusy] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showVenueMap, setShowVenueMap] = useState(false);
   const [countdown, setCountdown] = useState(() =>
     computeCountdownParts(invitation.eventDate, invitation.eventTime)
   );
@@ -71,6 +73,7 @@ export const KhaasPalInteractiveExperience: React.FC<KhaasPalInteractiveExperien
     setIsOpened(false);
     setIsAnimatingOpen(false);
     setCopiedLink(false);
+    setShowVenueMap(false);
     setCountdown(computeCountdownParts(invitation.eventDate, invitation.eventTime));
   }, [invitation.id, invitation.eventDate, invitation.eventTime]);
 
@@ -484,6 +487,31 @@ export const KhaasPalInteractiveExperience: React.FC<KhaasPalInteractiveExperien
                 </div>
               </div>
             </div>
+
+            {invitation.venue && mode !== 'preview' && (
+              <div className="space-y-2.5">
+                <button
+                  type="button"
+                  onClick={() => setShowVenueMap((prev) => !prev)}
+                  className="w-full min-h-[42px] px-4 rounded-2xl bg-slate-50 hover:bg-teal-50/70 border border-slate-200 hover:border-teal-200 text-xs sm:text-sm font-bold text-slate-800 inline-flex items-center justify-center gap-2 transition-colors"
+                >
+                  <MapPin className="w-4 h-4 text-teal-700" />
+                  <span>
+                    {showVenueMap
+                      ? 'Hide Venue Map & Directions'
+                      : 'View Venue on Google Maps & Get Directions'}
+                  </span>
+                </button>
+                {showVenueMap && (
+                  <VaaniPlaceMapCard
+                    placeQuery={invitation.venue}
+                    title={invitation.eventTitle}
+                    subtitle={invitation.venue}
+                    compact={true}
+                  />
+                )}
+              </div>
+            )}
 
             {invitation.additionalInfo && (
               <div className="px-4 py-3 rounded-2xl bg-amber-50/60 border border-amber-200/70 text-xs sm:text-sm font-medium text-amber-950">

@@ -6,6 +6,7 @@ import {
   CalendarClock,
   ChevronRight,
   Clock,
+  Compass,
   EyeOff,
   Globe,
   IndianRupee,
@@ -96,6 +97,7 @@ interface HomeScreenProps {
       | 'khaas-pal'
       | 'newsletter-reader'
       | 'offerbox'
+      | 'maps-explorer'
   ) => void;
 }
 
@@ -832,6 +834,41 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
 
       {/* Sponsored Brand Showcase (monetization block before Connected Accounts & Privacy) */}
       <SponsoredBrandShowcase />
+
+      {/* Google Maps · Places & Directions */}
+      {isVisible('maps_explorer') && (
+        <section aria-label="Google Maps Places and Directions">
+          <div className="relative">
+            {renderHideButton('maps_explorer', 'Google Maps · Places & Directions')}
+            <button
+              type="button"
+              onClick={() => onNavigate('maps-explorer')}
+              data-testid="home-card-maps-explorer"
+              className="w-full p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-center justify-between gap-4 transition-colors"
+            >
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-teal-50 border border-teal-200 flex items-center justify-center shrink-0">
+                  <Compass className="w-6 h-6 text-teal-700" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                      Jagah &amp; Raasta · Google Maps
+                    </h2>
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-teal-900 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-md">
+                      LIVE MAPS
+                    </span>
+                  </div>
+                  <p className="text-sm text-slate-600">
+                    Find stations, event venues, local stores, nearby essentials, and step-by-step directions.
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+            </button>
+          </div>
+        </section>
+      )}
 
       {/* Saved Personalized Trackers on Home (shown when user creates trackers & not hidden) */}
       {visibleCustomTrackers.length > 0 && (

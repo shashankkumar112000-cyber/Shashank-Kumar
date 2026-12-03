@@ -110,7 +110,8 @@ export type ScreenName =
   | 'offerbox-detail'
   | 'hidden-features'
   | 'sponsored-store'
-  | 'khaas-pal';
+  | 'khaas-pal'
+  | 'maps-explorer';
 
 export interface NavEntry {
   screen: ScreenName;
@@ -125,6 +126,7 @@ export interface NavEntry {
   sponsoredBrandId?: string;
   khaasPalId?: string;
   khaasPalTab?: 'received' | 'create' | 'sent';
+  initialMapQuery?: string;
 }
 
 export type GmailConnectionMode = 'disconnected' | 'demo_simulated' | 'oauth_live';

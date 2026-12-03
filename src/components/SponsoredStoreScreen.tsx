@@ -17,15 +17,18 @@ import type {
   SponsoredLocalProduct,
   SponsoredStoreCategory,
 } from '../types/vaani';
+import { VaaniPlaceMapCard } from './VaaniPlaceMapCard';
 
 interface SponsoredStoreScreenProps {
   business: SponsoredLocalBusiness;
   onBackHome: () => void;
+  onOpenFullMaps?: (query: string) => void;
 }
 
 export const SponsoredStoreScreen: React.FC<SponsoredStoreScreenProps> = ({
   business,
   onBackHome,
+  onOpenFullMaps,
 }) => {
   const [selectedCategory, setSelectedCategory] = useState<'All' | SponsoredStoreCategory>('All');
   const [activeProduct, setActiveProduct] = useState<SponsoredLocalProduct | null>(null);
@@ -139,6 +142,23 @@ export const SponsoredStoreScreen: React.FC<SponsoredStoreScreenProps> = ({
             </div>
           </div>
         </div>
+      </section>
+
+      {/* Interactive Google Maps Store Location & Directions */}
+      <section aria-label="Store Location and Directions" className="space-y-2.5">
+        <div className="flex items-center justify-between gap-2 px-1">
+          <h2 className="text-lg font-extrabold text-slate-900">
+            Store Location &amp; Directions
+          </h2>
+          <span className="text-xs font-semibold text-slate-600">{business.cityLabel}</span>
+        </div>
+        <VaaniPlaceMapCard
+          placeQuery={`Mahavir Chowk, Station Road, ${business.cityLabel}`}
+          title={displayName}
+          subtitle={business.fullLocation}
+          compact={true}
+          onOpenFullMaps={onOpenFullMaps}
+        />
       </section>
 
       {/* Section 2: Offer Details */}
