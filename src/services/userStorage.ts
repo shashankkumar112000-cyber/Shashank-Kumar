@@ -67,6 +67,51 @@ export function saveHiddenFeaturesForUser(scope: string, featureIds: string[]): 
   }
 }
 
+const DASHBOARD_ORDER_PREFIX = 'vaanisetu_dashboard_order_v1';
+
+export function loadDashboardOrderForUser(scope: string): string[] {
+  try {
+    const raw = window.localStorage.getItem(`${DASHBOARD_ORDER_PREFIX}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim().slice(0, 80);
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      out.push(trimmed);
+      if (out.length >= 60) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function saveDashboardOrderForUser(scope: string, order: string[]): void {
+  try {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of order) {
+      if (typeof item !== 'string') continue;
+      const trimmed = item.trim().slice(0, 80);
+      if (!trimmed || seen.has(trimmed)) continue;
+      seen.add(trimmed);
+      out.push(trimmed);
+      if (out.length >= 60) break;
+    }
+    window.localStorage.setItem(
+      `${DASHBOARD_ORDER_PREFIX}::${scope}`,
+      JSON.stringify(out)
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
 export function loadSmartExpenseStateForUser(scope: string): SmartExpenseTrackingState {
   const defaults = getDefaultSmartExpenseState();
   try {

@@ -107,6 +107,10 @@
           "type": "array",
           "description": "Bounded list of permanently deleted spam message IDs (max 500)."
         },
+        "dashboardCardOrder": {
+          "type": "array",
+          "description": "Bounded ordered list of dashboard feature card IDs customized by the user (max 60)."
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"

@@ -68,6 +68,7 @@ service cloud.firestore {
           'hiddenOfferIds', 'readNewsletterIds',
           'savedMessageIds', 'manualSpamMessageIds',
           'restoredNonSpamMessageIds', 'deletedMessageIds',
+          'dashboardCardOrder',
           'createdAt', 'updatedAt'
         ]) &&
         isValidId(data.ownerId) &&
@@ -90,6 +91,7 @@ service cloud.firestore {
         (!('manualSpamMessageIds' in data) || isValidStringList(data.manualSpamMessageIds, 500, 128)) &&
         (!('restoredNonSpamMessageIds' in data) || isValidStringList(data.restoredNonSpamMessageIds, 500, 128)) &&
         (!('deletedMessageIds' in data) || isValidStringList(data.deletedMessageIds, 500, 128)) &&
+        (!('dashboardCardOrder' in data) || isValidStringList(data.dashboardCardOrder, 60, 80)) &&
         data.createdAt is timestamp &&
         data.updatedAt is timestamp;
     }
@@ -500,6 +502,7 @@ service cloud.firestore {
             'hiddenOfferIds', 'readNewsletterIds',
             'savedMessageIds', 'manualSpamMessageIds',
             'restoredNonSpamMessageIds', 'deletedMessageIds',
+            'dashboardCardOrder',
             'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isOwner(userId);

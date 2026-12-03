@@ -10,6 +10,7 @@
 7. **Masked Telecom Numbers & Owner-Isolated AutoPay/Recharge Records**: Mobile recharge records only persist masked numbers (`XXXXXX1234`, max 24 chars), and `autoPaySettings`, `autoPayMandates`, and `mobileRecharges` enforce strict owner isolation, bounded strings/numbers, and server-side timestamps.
 8. **Owner-Isolated Payment Offers & Safe Links**: `paymentOffers` documents under `/users/{userId}/paymentOffers/{offerId}` enforce strict owner isolation (`isOwner(userId)`), bounded fields, enum validation for `paymentPlatform`, `offerType`, `offerStatus`, and `sourcePlatform`, `http(s)://` URL verification on client/server before persistence, and immutable `ownerId`/`id`/`createdAt` timestamps.
 9. **Owner-Isolated Saved & Spam Message Partitioning**: `savedMessageIds`, `manualSpamMessageIds`, `restoredNonSpamMessageIds`, and `deletedMessageIds` in `/users/{userId}/settings/preferences` enforce strict owner isolation, bounded arrays (`<= 500` strings, `<= 128` chars each), and server-side timestamps.
+10. **Owner-Isolated Dashboard Card Order**: `dashboardCardOrder` in `/users/{userId}/settings/preferences` enforces strict owner isolation, bounded arrays (`<= 60` strings, `<= 80` chars each), and server-side timestamps.
 
 ## 2. The "Dirty Dozen" Attack Payloads (All Must Return PERMISSION_DENIED)
 1. **Unauthenticated Read/Write**: Read `/users/userA/settings/preferences` with `auth == null`.

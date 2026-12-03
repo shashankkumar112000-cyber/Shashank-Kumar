@@ -15,6 +15,7 @@ import {
   Newspaper,
   PartyPopper,
   Plus,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   Tag,
@@ -37,6 +38,8 @@ interface HiddenFeaturesScreenProps {
   hiddenFeatureIds: string[];
   customTrackers: CustomTracker[];
   onUnhideFeature: (featureId: string) => void;
+  onRequestResetDashboardLayout?: () => void;
+  isCustomDashboardOrder?: boolean;
   onReturnHome: () => void;
 }
 
@@ -45,6 +48,8 @@ export const HiddenFeaturesScreen: React.FC<HiddenFeaturesScreenProps> = ({
   hiddenFeatureIds,
   customTrackers,
   onUnhideFeature,
+  onRequestResetDashboardLayout,
+  isCustomDashboardOrder = false,
   onReturnHome,
 }) => {
   const copy = getUiCopy(language);
@@ -267,6 +272,37 @@ export const HiddenFeaturesScreen: React.FC<HiddenFeaturesScreenProps> = ({
               </button>
             </div>
           ))}
+        </section>
+      )}
+
+      {/* Dashboard Layout Arrangement Reset */}
+      {onRequestResetDashboardLayout && (
+        <section className="p-5 rounded-3xl bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+              <RotateCcw className="w-5 h-5 text-amber-800" />
+            </div>
+            <div>
+              <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+                Dashboard Arrangement
+              </h3>
+              <p className="text-sm text-slate-600 mt-0.5">
+                {isCustomDashboardOrder
+                  ? 'You are using a custom homepage arrangement. Restore the default order anytime.'
+                  : 'Your homepage sections are currently in the default arrangement.'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={onRequestResetDashboardLayout}
+            data-testid="hidden-reset-dashboard-layout"
+            className="min-h-[44px] px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-sm font-bold inline-flex items-center gap-2 transition-colors"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Reset Dashboard Layout</span>
+          </button>
         </section>
       )}
     </div>

@@ -302,6 +302,7 @@ export interface PersistedUserPreferences {
   manualSpamMessageIds?: string[];
   restoredNonSpamMessageIds?: string[];
   deletedMessageIds?: string[];
+  dashboardCardOrder?: string[];
 }
 
 export async function syncUserPrivateProfile(user: User): Promise<void> {
@@ -385,6 +386,7 @@ export function subscribeUserPreferences(
         manualSpamMessageIds: sanitizeStringList(data.manualSpamMessageIds, 500, 128),
         restoredNonSpamMessageIds: sanitizeStringList(data.restoredNonSpamMessageIds, 500, 128),
         deletedMessageIds: sanitizeStringList(data.deletedMessageIds, 500, 128),
+        dashboardCardOrder: sanitizeStringList(data.dashboardCardOrder, 60, 80),
       };
       const payloadForSig = {
         language: normalized.language,
@@ -402,6 +404,7 @@ export function subscribeUserPreferences(
         manualSpamMessageIds: normalized.manualSpamMessageIds ?? [],
         restoredNonSpamMessageIds: normalized.restoredNonSpamMessageIds ?? [],
         deletedMessageIds: normalized.deletedMessageIds ?? [],
+        dashboardCardOrder: normalized.dashboardCardOrder ?? [],
       };
       recordSnapshotDocState(path, true, JSON.stringify(payloadForSig));
       callbacks.onExists(normalized);
@@ -448,7 +451,10 @@ export async function saveUserPreferencesToFirestore(
     manualSpamMessageIds: sanitizeStringList(prefs.manualSpamMessageIds ?? [], 500, 128),
     restoredNonSpamMessageIds: sanitizeStringList(prefs.restoredNonSpamMessageIds ?? [], 500, 128),
     deletedMessageIds: sanitizeStringList(prefs.deletedMessageIds ?? [], 500, 128),
+    dashboardCardOrder: sanitizeStringList(prefs.dashboardCardOrder ?? [], 60, 80),
   };
+
+  const { dashboardCardOrder: _omitOrder, ...corePayload } = payload;
 
   try {
     await writeDocumentOptimized(
@@ -467,6 +473,33 @@ export async function saveUserPreferencesToFirestore(
       JSON.stringify(payload)
     );
   } catch (error) {
+    const code = (error as { code?: string })?.code;
+    const msg = error instanceof Error ? error.message.toLowerCase() : String(error).toLowerCase();
+    if (
+      code === 'permission-denied' ||
+      msg.includes('missing or insufficient permissions')
+    ) {
+      try {
+        await writeDocumentOptimized(
+          path,
+          ref,
+          {
+            ownerId: uid,
+            ...corePayload,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+          {
+            ...corePayload,
+            updatedAt: serverTimestamp(),
+          },
+          JSON.stringify(corePayload)
+        );
+        return;
+      } catch (retryError) {
+        handleFirestoreError(retryError, OperationType.WRITE, path);
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, path);
   }
 }

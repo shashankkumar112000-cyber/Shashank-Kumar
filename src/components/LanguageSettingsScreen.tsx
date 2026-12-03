@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Check, Minus, Plus, Volume2 } from 'lucide-react';
+import { Check, Minus, Plus, RotateCcw, Volume2 } from 'lucide-react';
 import type { LanguageCode } from '../types/vaani';
 import { SUPPORTED_LANGUAGES } from '../data/demoData';
 import {
@@ -19,6 +19,8 @@ interface LanguageSettingsScreenProps {
   onSelectLanguage: (lang: LanguageCode) => void;
   onChangeSpeechRate: (rate: number) => void;
   onToggleAutoSpeak: () => void;
+  onRequestResetDashboardLayout?: () => void;
+  isCustomDashboardOrder?: boolean;
 }
 
 export const LanguageSettingsScreen: React.FC<LanguageSettingsScreenProps> = ({
@@ -28,6 +30,8 @@ export const LanguageSettingsScreen: React.FC<LanguageSettingsScreenProps> = ({
   onSelectLanguage,
   onChangeSpeechRate,
   onToggleAutoSpeak,
+  onRequestResetDashboardLayout,
+  isCustomDashboardOrder = false,
 }) => {
   useEffect(() => {
     return () => {
@@ -187,6 +191,36 @@ export const LanguageSettingsScreen: React.FC<LanguageSettingsScreenProps> = ({
           })}
         </div>
       </div>
+
+      {/* Dashboard Layout */}
+      {onRequestResetDashboardLayout && (
+        <div className="p-5 rounded-3xl bg-white border border-slate-200 flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-2xl bg-amber-50 border border-amber-200 flex items-center justify-center shrink-0">
+              <RotateCcw className="w-5 h-5 text-amber-800" />
+            </div>
+            <div>
+              <h2 className="text-base font-extrabold text-slate-900">
+                Dashboard Layout
+              </h2>
+              <p className="text-sm text-slate-600 mt-0.5">
+                {isCustomDashboardOrder
+                  ? 'Restore all homepage cards back to their original default arrangement.'
+                  : 'Homepage cards are currently in their default arrangement.'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onRequestResetDashboardLayout}
+            data-testid="settings-reset-dashboard-layout"
+            className="min-h-[44px] px-4 rounded-2xl bg-slate-100 hover:bg-slate-200 text-slate-900 text-sm font-bold inline-flex items-center gap-2 transition-colors"
+          >
+            <RotateCcw className="w-4 h-4" />
+            <span>Reset Dashboard Layout</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 };
