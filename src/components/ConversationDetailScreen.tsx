@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Mic, Send, Volume2 } from 'lucide-react';
 import type {
+  ActivityRecord,
+  ActivityReminderRecord,
   AutoPayMandate,
   ConversationSession,
   DeadlineTask,
@@ -29,6 +31,8 @@ interface ConversationDetailScreenProps {
   mobileRecharges?: MobileRechargeRecord[];
   paymentOffers?: PaymentOfferRecord[];
   financeReminders?: FinanceReminderRecord[];
+  activities?: ActivityRecord[];
+  activityReminders?: ActivityReminderRecord[];
   onContinueByVoice: (conversation: ConversationSession) => void;
   onAppendTurns: (
     conversationId: string,
@@ -51,6 +55,8 @@ export const ConversationDetailScreen: React.FC<ConversationDetailScreenProps> =
   mobileRecharges,
   paymentOffers,
   financeReminders,
+  activities,
+  activityReminders,
   onContinueByVoice,
   onAppendTurns,
   onOpenMessage,
@@ -83,6 +89,8 @@ export const ConversationDetailScreen: React.FC<ConversationDetailScreenProps> =
       mobileRecharges,
       paymentOffers,
       financeReminders,
+      activities,
+      activityReminders,
       history: conversation.turns,
       focusedMessageId: conversation.contextMessageId,
     });

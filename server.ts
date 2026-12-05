@@ -62,7 +62,12 @@ import {
   extractGmailHighlights,
   GMAIL_PRIMARY_CATEGORIES,
 } from './src/services/gmailClassifier.ts';
+import {
+  answerActivityVoiceQuery,
+} from './src/services/activityEngine.ts';
 import type {
+  ActivityRecord,
+  ActivityReminderRecord,
   AutoPayMandate,
   AutoPayNotificationSettings,
   FinanceReminderRecord,
@@ -430,7 +435,8 @@ function deterministicFallbackAnswer(
   watchEvents: IncomingWatchEvent[] = [],
   autoPayMandates: AutoPayMandate[] = [],
   mobileRecharges: MobileRechargeRecord[] = [],
-  paymentOffers: PaymentOfferRecord[] = []
+  paymentOffers: PaymentOfferRecord[] = [],
+  activities: ActivityRecord[] = []
 ): {
   answer: string;
   needsClarification: boolean;
@@ -511,6 +517,21 @@ function deterministicFallbackAnswer(
       needsClarification: false,
       referencedMessageIds: financeMatch.referencedMessageIds,
       safetyNote: financeMatch.safetyNote,
+    };
+  }
+
+  // My Activities dedicated voice query grounding
+  const activityMatch = answerActivityVoiceQuery({
+    question,
+    language: language as 'en' | 'hi' | 'hinglish',
+    activities,
+  });
+  if (activityMatch.matched) {
+    return {
+      answer: activityMatch.answer,
+      needsClarification: false,
+      referencedMessageIds: activityMatch.referencedMessageIds,
+      safetyNote: activityMatch.safetyNote,
     };
   }
 
@@ -924,6 +945,8 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
       mobileRecharges = [],
       paymentOffers = [],
       financeReminders = [],
+      activities = [],
+      activityReminders = [],
       history = [],
       focusedMessageId,
     } = req.body as {
@@ -938,6 +961,8 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
       mobileRecharges?: MobileRechargeRecord[];
       paymentOffers?: PaymentOfferRecord[];
       financeReminders?: FinanceReminderRecord[];
+      activities?: ActivityRecord[];
+      activityReminders?: ActivityReminderRecord[];
       history?: HistoryTurn[];
       focusedMessageId?: string;
     };
@@ -958,6 +983,8 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
     const safeAutoPay = Array.isArray(autoPayMandates) ? autoPayMandates.slice(0, 40) : [];
     const safeRecharges = Array.isArray(mobileRecharges) ? mobileRecharges.slice(0, 40) : [];
     const safeOffers = Array.isArray(paymentOffers) ? paymentOffers.slice(0, 40) : [];
+    const safeActivities = Array.isArray(activities) ? activities.slice(0, 60) : [];
+    const safeActivityReminders = Array.isArray(activityReminders) ? activityReminders.slice(0, 40) : [];
     const safeHistory = Array.isArray(history) ? history.slice(-6) : [];
 
     const focusedMessage = focusedMessageId
@@ -977,7 +1004,8 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
         safeWatchEvents,
         safeAutoPay,
         safeRecharges,
-        safeOffers
+        safeOffers,
+        safeActivities
       );
       res.json(fallback);
       return;
@@ -1020,7 +1048,7 @@ app.post('/api/assistant/ask', async (req: Request, res: Response) => {
 
 CRITICAL RULES:
 1. Language Matching: Respond in the language the user spoke/wrote in OR their selected preference ("${safeLang.name}"). If the user speaks Hinglish (Roman Hindi + English), reply in warm, simple Hinglish. If Hindi script, reply in simple Hindi. Support Marathi, Tamil, Telugu, Bengali, Gujarati, Kannada, Punjabi, Malayalam, and simple English naturally.
-2. Zero Hallucination & Strict Grounding: ONLY cite amounts, dates, senders, balances, deadlines, AutoPay mandates, Mobile Recharges, Cashback & Payment-App Offers, and Message Watch records present in the provided context. NEVER invent financial amounts, expiry dates, promotional links, OTPs, PINs, or deadlines. If a field (like offer expiry date, recharge expiry date, or AutoPay debit amount) is null/unavailable, explicitly say it is not mentioned.
+2. Zero Hallucination & Strict Grounding: ONLY cite amounts, dates, senders, balances, deadlines, AutoPay mandates, Mobile Recharges, Cashback & Payment-App Offers, My Activities (appointments, bookings, collections, repairs, returns), and Message Watch records present in the provided context. NEVER invent financial amounts, expiry dates, promotional links, OTPs, PINs, or deadlines. If a field (like offer expiry date, recharge expiry date, or AutoPay debit amount) is null/unavailable, explicitly say it is not mentioned.
 3. Unclear / Ambiguous / Noisy Speech: If the user's question is too vague, noisy, incomplete, or ambiguous (e.g., "wo wala paisa", "check karo", gibberish), set needsClarification=true and politely ask a simple clarifying question instead of guessing.
 4. Privacy & Safety: Never reveal or read aloud OTPs/delivery codes unless explicitly requested with caution; remind users never to share OTPs over phone calls. Never disclose unmasked phone numbers.
 5. Clarity for Elderly Users: Keep answers concise (2 to 4 short sentences), easy to listen to when read aloud, free of technical jargon, and warm in tone.
@@ -1084,6 +1112,20 @@ CRITICAL RULES:
       sourceMessageId: o.sourceMessageId,
     }));
 
+    const sanitizedActivities = safeActivities.map((a) => ({
+      id: a.id,
+      title: a.title,
+      category: a.category,
+      serviceProvider: a.serviceProvider,
+      scheduledDateIso: a.scheduledDateIso,
+      scheduledTimeLabel: a.scheduledTimeLabel,
+      deadlineIso: a.deadlineIso,
+      requiredAction: a.requiredAction,
+      status: a.status,
+      sourceMessageId: a.sourceMessageId,
+      isDemo: a.isDemo,
+    }));
+
     const promptContent = `Selected language preference: ${safeLang.name}
 ${focusedMessage ? `User is currently viewing this specific message: ${JSON.stringify(focusedMessage)}\n` : ''}
 ${recentHistory ? `Recent conversation:\n${recentHistory}\n` : ''}
@@ -1113,6 +1155,12 @@ ${JSON.stringify(sanitizedOffers)}
 
 Active Upcoming Financial Reminders:
 ${JSON.stringify(Array.isArray(financeReminders) ? financeReminders.slice(0, 40) : [])}
+
+Tracked My Activities (Appointments, Pickups, Repairs, Servicing & Returns):
+${JSON.stringify(sanitizedActivities)}
+
+Active Activity Reminders:
+${JSON.stringify(safeActivityReminders)}
 
 User Question: "${safeQuestion}"`;
 
@@ -1184,6 +1232,7 @@ User Question: "${safeQuestion}"`;
       autoPayMandates = [],
       mobileRecharges = [],
       paymentOffers = [],
+      activities = [],
       focusedMessageId,
     } = req.body as {
       question?: string;
@@ -1196,6 +1245,7 @@ User Question: "${safeQuestion}"`;
       autoPayMandates?: AutoPayMandate[];
       mobileRecharges?: MobileRechargeRecord[];
       paymentOffers?: PaymentOfferRecord[];
+      activities?: ActivityRecord[];
       focusedMessageId?: string;
     };
     const safeLang = resolveAllowedLanguage(language, language);
@@ -1215,7 +1265,8 @@ User Question: "${safeQuestion}"`;
         Array.isArray(watchEvents) ? watchEvents.slice(0, 40) : [],
         Array.isArray(autoPayMandates) ? autoPayMandates.slice(0, 40) : [],
         Array.isArray(mobileRecharges) ? mobileRecharges.slice(0, 40) : [],
-        Array.isArray(paymentOffers) ? paymentOffers.slice(0, 40) : []
+        Array.isArray(paymentOffers) ? paymentOffers.slice(0, 40) : [],
+        Array.isArray(activities) ? activities.slice(0, 60) : []
       )
     );
   }

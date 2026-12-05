@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -13,6 +14,10 @@ import {
 } from 'firebase/firestore';
 import type { User } from 'firebase/auth';
 import type {
+  ActivityCategory,
+  ActivityLifecycleStatus,
+  ActivityRecord,
+  ActivitySourceType,
   AudioDigestPreferences,
   AutoPayMandate,
   AutoPayMandateStatus,
@@ -175,6 +180,38 @@ const ALLOWED_KP_CHANNELS = new Set<'vaanisetu' | 'link' | 'whatsapp' | 'email'>
   'link',
   'whatsapp',
   'email',
+]);
+const ALLOWED_ACTIVITY_CATEGORIES = new Set<ActivityCategory>([
+  'Laundry and Dry Cleaning',
+  'Repairs and Maintenance',
+  'Medical Appointments',
+  'Vehicle Servicing',
+  'Courier and Parcel Collection',
+  'Document Collection',
+  'Shopping and Orders',
+  'Salon and Personal Services',
+  'Library and Book Returns',
+  'Other Activities',
+]);
+const ALLOWED_ACTIVITY_STATUSES = new Set<ActivityLifecycleStatus>([
+  'pending',
+  'ready',
+  'scheduled',
+  'completed',
+  'cancelled',
+]);
+const ALLOWED_ACTIVITY_SOURCE_TYPES = new Set<ActivitySourceType>([
+  'demo',
+  'detected_message',
+  'manual',
+]);
+const ALLOWED_ACTIVITY_CHANNELS = new Set<FinanceSourceChannel | 'Gmail Inbox'>([
+  'Demo SMS',
+  'Demo Email',
+  'Gmail',
+  'Gmail Inbox',
+  'Notification',
+  'Manual',
 ]);
 
 // Lightweight client-side caches keyed by UID/path to eliminate redundant pre-write getDoc reads
@@ -1953,4 +1990,168 @@ export async function syncKhaasPalItemsToFirestore(
   await Promise.all(tasks);
   return new Set(nextMap.keys());
 }
+
+function buildUserActivityUpdatePayload(item: ActivityRecord, docId: string) {
+  return {
+    title: truncateStr(item.title, 140, 'Scheduled Activity'),
+    category: ALLOWED_ACTIVITY_CATEGORIES.has(item.category)
+      ? item.category
+      : 'Other Activities',
+    serviceProvider: truncateStr(item.serviceProvider, 120, 'Service Provider'),
+    createdDateIso: truncateStr(item.createdDateIso, 32, new Date().toISOString().slice(0, 10)),
+    scheduledDateIso: sanitizeNullableStr(item.scheduledDateIso, 32),
+    scheduledTimeLabel: sanitizeNullableStr(item.scheduledTimeLabel, 32),
+    deadlineIso: sanitizeNullableStr(item.deadlineIso, 32),
+    requiredAction: truncateStr(item.requiredAction, 280, ''),
+    status: ALLOWED_ACTIVITY_STATUSES.has(item.status) ? item.status : 'pending',
+    notes: sanitizeNullableStr(item.notes, 500),
+    sourceType: ALLOWED_ACTIVITY_SOURCE_TYPES.has(item.sourceType)
+      ? item.sourceType
+      : 'manual',
+    sourceChannel: ALLOWED_ACTIVITY_CHANNELS.has(item.sourceChannel)
+      ? item.sourceChannel
+      : 'Manual',
+    sourceMessageId: sanitizeNullableStr(item.sourceMessageId, 128),
+    sourceMessageTitle: sanitizeNullableStr(item.sourceMessageTitle, 140),
+    sourceFingerprint: truncateStr(item.sourceFingerprint || docId, 256, docId),
+    deleted: Boolean(item.deleted),
+    completedAt: sanitizeNullableStr(item.completedAt, 64),
+  };
+}
+
+export function subscribeUserActivities(
+  uid: string,
+  onData: (items: ActivityRecord[]) => void
+): Unsubscribe {
+  ensureTrackingUid(uid);
+  const path = `users/${uid}/activities`;
+  const q = query(
+    collection(db, 'users', uid, 'activities'),
+    where('ownerId', '==', uid),
+    limit(250)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const nowIso = new Date().toISOString();
+      const list: ActivityRecord[] = snap.docs.map((d) => {
+        const data = d.data();
+        const docId = sanitizeId(String(data.id ?? d.id), 'act');
+        const record: ActivityRecord = {
+          id: docId,
+          title: String(data.title ?? 'Scheduled Activity'),
+          category: ALLOWED_ACTIVITY_CATEGORIES.has(data.category as ActivityCategory)
+            ? (data.category as ActivityCategory)
+            : 'Other Activities',
+          serviceProvider: String(data.serviceProvider ?? 'Service Provider'),
+          createdDateIso: String(data.createdDateIso ?? nowIso.slice(0, 10)),
+          scheduledDateIso: typeof data.scheduledDateIso === 'string' ? data.scheduledDateIso : null,
+          scheduledTimeLabel:
+            typeof data.scheduledTimeLabel === 'string' ? data.scheduledTimeLabel : null,
+          deadlineIso: typeof data.deadlineIso === 'string' ? data.deadlineIso : null,
+          requiredAction: String(data.requiredAction ?? ''),
+          status: ALLOWED_ACTIVITY_STATUSES.has(data.status as ActivityLifecycleStatus)
+            ? (data.status as ActivityLifecycleStatus)
+            : 'pending',
+          notes: typeof data.notes === 'string' ? data.notes : null,
+          sourceType: ALLOWED_ACTIVITY_SOURCE_TYPES.has(data.sourceType as ActivitySourceType)
+            ? (data.sourceType as ActivitySourceType)
+            : 'manual',
+          sourceChannel: ALLOWED_ACTIVITY_CHANNELS.has(
+            data.sourceChannel as FinanceSourceChannel | 'Gmail Inbox'
+          )
+            ? (data.sourceChannel as FinanceSourceChannel | 'Gmail Inbox')
+            : 'Manual',
+          sourceMessageId:
+            typeof data.sourceMessageId === 'string' ? data.sourceMessageId : null,
+          sourceMessageTitle:
+            typeof data.sourceMessageTitle === 'string' ? data.sourceMessageTitle : null,
+          sourceFingerprint: String(data.sourceFingerprint ?? docId),
+          isDemo: Boolean(data.isDemo),
+          deleted: Boolean(data.deleted),
+          completedAt: typeof data.completedAt === 'string' ? data.completedAt : null,
+          createdAt: timestampToIso(data.createdAt, nowIso),
+          updatedAt: timestampToIso(data.updatedAt, nowIso),
+        };
+        recordSnapshotDocState(
+          `users/${uid}/activities/${docId}`,
+          true,
+          JSON.stringify(buildUserActivityUpdatePayload(record, docId))
+        );
+        return record;
+      });
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function syncUserActivitiesToFirestore(
+  uid: string,
+  items: ActivityRecord[],
+  prevIds: Set<string>
+): Promise<Set<string>> {
+  if (!isFirestoreSessionReady(uid)) return prevIds;
+  ensureTrackingUid(uid);
+  const nextMap = new Map<string, ActivityRecord>();
+  for (const item of items.slice(0, 250)) {
+    nextMap.set(sanitizeId(item.id, 'act'), item);
+  }
+
+  const tasks: Array<Promise<void>> = [];
+
+  for (const oldId of prevIds) {
+    if (!nextMap.has(oldId)) {
+      const path = `users/${uid}/activities/${oldId}`;
+      tasks.push(
+        (async () => {
+          try {
+            await deleteDoc(doc(db, 'users', uid, 'activities', oldId));
+            clearDeletedDocState(path);
+          } catch (error) {
+            handleFirestoreError(error, OperationType.DELETE, path);
+          }
+        })()
+      );
+    }
+  }
+
+  for (const [docId, record] of nextMap.entries()) {
+    const path = `users/${uid}/activities/${docId}`;
+    const ref = doc(db, 'users', uid, 'activities', docId);
+    const mutable = buildUserActivityUpdatePayload(record, docId);
+    const signature = JSON.stringify(mutable);
+    tasks.push(
+      (async () => {
+        try {
+          await writeDocumentOptimized(
+            path,
+            ref,
+            {
+              ownerId: uid,
+              id: docId,
+              ...mutable,
+              isDemo: Boolean(record.isDemo),
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            },
+            {
+              ...mutable,
+              updatedAt: serverTimestamp(),
+            },
+            signature
+          );
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, path);
+        }
+      })()
+    );
+  }
+
+  await Promise.all(tasks);
+  return new Set(nextMap.keys());
+}
+
 

@@ -5,6 +5,7 @@ import {
   Bookmark,
   BookmarkCheck,
   CalendarClock,
+  ClipboardList,
   Compass,
   Eye,
   EyeOff,
@@ -159,6 +160,13 @@ export const HiddenFeaturesScreen: React.FC<HiddenFeaturesScreenProps> = ({
       description: 'Search places, discover nearby essentials, and get directions for events & trips.',
       icon: <Compass className="w-6 h-6 text-teal-700" />,
       iconBgClass: 'bg-teal-50 border-teal-200',
+    },
+    my_activities: {
+      id: 'my_activities',
+      title: 'My Activities',
+      description: 'Organise laundry, repairs, medical visits, vehicle servicing, parcels & daily tasks.',
+      icon: <ClipboardList className="w-6 h-6 text-sky-700" />,
+      iconBgClass: 'bg-sky-50 border-sky-200',
     },
   };
 

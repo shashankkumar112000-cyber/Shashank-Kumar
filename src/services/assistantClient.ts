@@ -1,4 +1,6 @@
 import type {
+  ActivityRecord,
+  ActivityReminderRecord,
   AutoPayMandate,
   ConversationTurn,
   DeadlineTask,
@@ -13,6 +15,7 @@ import type {
 } from '../types/vaani';
 import { answerFinanceVoiceQuery } from './autopayRechargeParser';
 import { answerCashbackOfferVoiceQuery } from './cashbackOfferParser';
+import { answerActivityVoiceQuery } from './activityEngine';
 
 export interface AssistantResponse {
   answer: string;
@@ -33,6 +36,8 @@ export async function askAssistant(params: {
   mobileRecharges?: MobileRechargeRecord[];
   paymentOffers?: PaymentOfferRecord[];
   financeReminders?: FinanceReminderRecord[];
+  activities?: ActivityRecord[];
+  activityReminders?: ActivityReminderRecord[];
   history?: ConversationTurn[];
   focusedMessageId?: string;
 }): Promise<AssistantResponse> {
@@ -71,6 +76,8 @@ export async function askAssistant(params: {
         mobileRecharges: (params.mobileRecharges ?? []).slice(0, 40),
         paymentOffers: (params.paymentOffers ?? []).slice(0, 40),
         financeReminders: (params.financeReminders ?? []).slice(0, 40),
+        activities: (params.activities ?? []).slice(0, 60),
+        activityReminders: (params.activityReminders ?? []).slice(0, 40),
         history: (params.history ?? []).slice(-12).map((t) => ({
           role: t.role,
           text: t.text.slice(0, 600),
@@ -120,6 +127,20 @@ export async function askAssistant(params: {
         needsClarification: false,
         referencedMessageIds: financeMatch.referencedMessageIds,
         safetyNote: financeMatch.safetyNote,
+      };
+    }
+
+    const activityMatch = answerActivityVoiceQuery({
+      question: params.question,
+      language: params.language,
+      activities: params.activities ?? [],
+    });
+    if (activityMatch.matched) {
+      return {
+        answer: activityMatch.answer,
+        needsClarification: false,
+        referencedMessageIds: activityMatch.referencedMessageIds,
+        safetyNote: activityMatch.safetyNote,
       };
     }
 

@@ -1,4 +1,5 @@
 import type {
+  ActivityRecord,
   AudioDigestBucket,
   AudioDigestItem,
   AudioDigestPreferences,
@@ -24,6 +25,7 @@ import { evaluateCustomTracker } from './customTrackerMatcher';
 import { extractPaymentTransactions, summarizeTransactions } from './moneyParser';
 import { getOfferExpiryStatus } from './offerExtractor';
 import { formatFinanceDate, formatFinanceInr } from './autopayRechargeParser';
+import { computeActivityBucket, formatActivityDateHuman } from './activityEngine';
 
 const BUCKET_ORDER: Record<AudioDigestBucket, number> = {
   urgent_updates: 1,
@@ -250,6 +252,7 @@ export interface BuildAudioDigestParams {
   mobileRecharges?: MobileRechargeRecord[];
   financeReminders?: FinanceReminderRecord[];
   gmailEmails?: GmailEmailItem[];
+  activities?: ActivityRecord[];
   overrideListeningMode?: 'new_only' | 'all';
 }
 
@@ -280,6 +283,7 @@ export function buildPersonalisedAudioDigest(
     mobileRecharges = [],
     financeReminders = [],
     gmailEmails = [],
+    activities = [],
     overrideListeningMode,
   } = params;
 
@@ -318,6 +322,8 @@ export function buildPersonalisedAudioDigest(
         return 'Family Connect';
       case 'khaas_pal':
         return 'Khaas Pal';
+      case 'my_activities':
+        return 'My Activities';
       default:
         if (featureId.startsWith('custom:')) {
           const id = featureId.slice('custom:'.length);
@@ -481,6 +487,63 @@ export function buildPersonalisedAudioDigest(
           hasFullContent: false,
           isUrgentOrUnread: dl.dueCategory !== 'upcoming',
           navigateTarget: { screen: 'deadlines' },
+        });
+      });
+    }
+  }
+
+  // 3b. My Activities
+  if (selectedIds.includes('my_activities')) {
+    const activeActivities = activities.filter(
+      (a) => !a.deleted && a.status !== 'completed' && a.status !== 'cancelled'
+    );
+    if (activeActivities.length === 0) {
+      emptySectionNotices.push({
+        featureId: 'my_activities',
+        label: 'My Activities',
+      });
+    } else {
+      const ranked = [...activeActivities]
+        .sort((a, b) => {
+          const order = { overdue: 0, today: 1, upcoming: 2, completed: 3 };
+          return order[computeActivityBucket(a)] - order[computeActivityBucket(b)];
+        })
+        .slice(0, 6);
+      ranked.forEach((act, idx) => {
+        const bucket = computeActivityBucket(act);
+        const dateText = formatActivityDateHuman(act.deadlineIso || act.scheduledDateIso);
+        const timeText = act.scheduledTimeLabel ? ` at ${act.scheduledTimeLabel}` : '';
+        const prefix =
+          bucket === 'overdue'
+            ? hi
+              ? 'बकाया गतिविधि'
+              : en
+                ? 'Overdue activity'
+                : 'Overdue activity'
+            : bucket === 'today'
+              ? hi
+                ? 'आज की गतिविधि'
+                : en
+                  ? 'Today'
+                  : 'Aaj ki activity'
+              : hi
+                ? 'आगामी गतिविधि'
+                : en
+                  ? 'Upcoming activity'
+                  : 'Aane wali activity';
+        rawItems.push({
+          id: `act:${act.id}`,
+          dedupKey: `act:${act.id}`,
+          featureId: 'my_activities',
+          featureTitle: 'My Activities',
+          bucket: 'deadlines',
+          sortWeight: 20 + idx,
+          title: act.title,
+          sourceLabel: 'My Activities',
+          summarySpeechText: `${prefix}: ${act.title}, ${act.serviceProvider}. ${dateText}${timeText}. ${act.requiredAction}`,
+          hasFullContent: false,
+          isUrgentOrUnread: bucket !== 'upcoming',
+          navigateTarget: { screen: 'my-activities' },
         });
       });
     }

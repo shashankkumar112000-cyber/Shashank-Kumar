@@ -111,7 +111,8 @@ export type ScreenName =
   | 'hidden-features'
   | 'sponsored-store'
   | 'khaas-pal'
-  | 'maps-explorer';
+  | 'maps-explorer'
+  | 'my-activities';
 
 export interface NavEntry {
   screen: ScreenName;
@@ -658,7 +659,8 @@ export type BuiltInHomeFeatureId =
   | 'spam_messages'
   | 'message_watch'
   | 'family_connect'
-  | 'khaas_pal';
+  | 'khaas_pal'
+  | 'my_activities';
 
 export type HomeFeatureId = BuiltInHomeFeatureId | `custom:${string}`;
 
@@ -929,4 +931,73 @@ export interface KhaasPalFutureModule {
   subtitle: string;
   statusLabel: string;
 }
+
+export type ActivityCategory =
+  | 'Laundry and Dry Cleaning'
+  | 'Repairs and Maintenance'
+  | 'Medical Appointments'
+  | 'Vehicle Servicing'
+  | 'Courier and Parcel Collection'
+  | 'Document Collection'
+  | 'Shopping and Orders'
+  | 'Salon and Personal Services'
+  | 'Library and Book Returns'
+  | 'Other Activities';
+
+export type ActivityLifecycleStatus =
+  | 'pending'
+  | 'ready'
+  | 'scheduled'
+  | 'completed'
+  | 'cancelled';
+
+export type ActivityBucket = 'today' | 'upcoming' | 'overdue' | 'completed';
+
+export type ActivitySourceType = 'demo' | 'detected_message' | 'manual';
+
+export type ActivityReminderType =
+  | 'advance'
+  | 'same_day'
+  | 'due_date'
+  | 'overdue';
+
+export interface ActivityRecord {
+  id: string;
+  title: string;
+  category: ActivityCategory;
+  serviceProvider: string;
+  createdDateIso: string;
+  scheduledDateIso: string | null;
+  scheduledTimeLabel: string | null;
+  deadlineIso: string | null;
+  requiredAction: string;
+  status: ActivityLifecycleStatus;
+  notes: string | null;
+  sourceType: ActivitySourceType;
+  sourceChannel: FinanceSourceChannel | 'Gmail Inbox';
+  sourceMessageId?: string | null;
+  sourceMessageTitle?: string | null;
+  sourceFingerprint: string;
+  isDemo: boolean;
+  deleted?: boolean;
+  completedAt?: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ActivityReminderRecord {
+  id: string;
+  activityId: string;
+  reminderType: ActivityReminderType;
+  title: string;
+  category: ActivityCategory;
+  serviceProvider: string;
+  requiredAction: string;
+  targetDateIso: string;
+  scheduledTimeLabel: string | null;
+  daysRemaining: number;
+  dismissKey: string;
+  isDemo: boolean;
+}
+
 

@@ -5,6 +5,7 @@ import {
   BookmarkCheck,
   CalendarClock,
   Check,
+  ClipboardList,
   IndianRupee,
   Mail,
   MessageSquareText,
@@ -106,6 +107,13 @@ export const AudioDigestSettingsModal: React.FC<AudioDigestSettingsModalProps> =
         subtitle: 'Due dates & reminders',
         icon: <CalendarClock className="w-5 h-5 text-rose-700" />,
         iconBgClass: 'bg-rose-50 border-rose-200',
+      },
+      {
+        id: 'my_activities',
+        title: 'My Activities',
+        subtitle: 'Bookings, pickups & tasks',
+        icon: <ClipboardList className="w-5 h-5 text-cyan-700" />,
+        iconBgClass: 'bg-cyan-50 border-cyan-200',
       },
       {
         id: 'money_summary',

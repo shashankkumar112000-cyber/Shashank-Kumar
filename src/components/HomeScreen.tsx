@@ -5,6 +5,7 @@ import {
   Bookmark,
   CalendarClock,
   ChevronRight,
+  ClipboardList,
   Clock,
   Compass,
   EyeOff,
@@ -23,6 +24,8 @@ import {
   BookmarkCheck,
 } from 'lucide-react';
 import type {
+  ActivityRecord,
+  ActivityReminderRecord,
   CustomTracker,
   DeadlineTask,
   FinanceReminderRecord,
@@ -46,6 +49,9 @@ import { SponsoredLocalAdCard } from './SponsoredLocalAdCard';
 import { PinnedHomeMessageCard } from './PinnedHomeMessageCard';
 import { FinanceHomeReminderCards } from './FinanceHomeReminderCards';
 import { KhaasPalHomeNotificationCard } from './KhaasPalHomeNotificationCard';
+import { ActivityHomeReminderCards } from './ActivityHomeReminderCards';
+import { getLocalTodayIso } from '../services/autopayRechargeParser';
+import { partitionActivitiesByBucket } from '../services/activityEngine';
 
 interface HomeScreenProps {
   language: LanguageCode;
@@ -68,6 +74,8 @@ interface HomeScreenProps {
   khaasPalPendingCount?: number;
   khaasPalTotalCount?: number;
   pinnedKhaasPalInvitations?: KhaasPalInvitation[];
+  activities?: ActivityRecord[];
+  activityReminders?: ActivityReminderRecord[];
   onStartVoice: () => void;
   onStartTyping: () => void;
   onRunExampleQuestion: (question: string) => void;
@@ -78,6 +86,7 @@ interface HomeScreenProps {
   onDismissFinanceReminder: (reminder: FinanceReminderRecord) => void;
   onOpenKhaasPalInvitation: (invitationId: string) => void;
   onDismissKhaasPalNotification: (invitationId: string) => void;
+  onDismissActivityReminder?: (reminder: ActivityReminderRecord) => void;
   onHideFeature: (featureId: string) => void;
   onOpenSponsoredStore: (brandId: string) => void;
   onNavigate: (
@@ -98,6 +107,7 @@ interface HomeScreenProps {
       | 'newsletter-reader'
       | 'offerbox'
       | 'maps-explorer'
+      | 'my-activities'
   ) => void;
 }
 
@@ -122,6 +132,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   khaasPalPendingCount = 0,
   khaasPalTotalCount = 0,
   pinnedKhaasPalInvitations = [],
+  activities = [],
+  activityReminders = [],
   onStartVoice,
   onStartTyping,
   onRunExampleQuestion,
@@ -132,6 +144,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
   onDismissFinanceReminder,
   onOpenKhaasPalInvitation,
   onDismissKhaasPalNotification,
+  onDismissActivityReminder,
   onHideFeature,
   onOpenSponsoredStore,
   onNavigate,
@@ -182,6 +195,18 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
       ),
     [allTransactions]
   );
+
+  const activityStats = useMemo(() => {
+    const todayIso = getLocalTodayIso();
+    const buckets = partitionActivitiesByBucket(activities, todayIso);
+    return {
+      today: buckets.today.length,
+      upcoming: buckets.upcoming.length,
+      overdue: buckets.overdue.length,
+      completed: buckets.completed.length,
+      activeCount: buckets.today.length + buckets.upcoming.length + buckets.overdue.length,
+    };
+  }, [activities]);
 
   const hiddenFeatureSet = useMemo(
     () => new Set(hiddenFeatureIds),
@@ -336,6 +361,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
         onOpenInvitation={onOpenKhaasPalInvitation}
         onDismissNotification={onDismissKhaasPalNotification}
       />
+
+      {/* Timely My Activities Notifications */}
+      {onDismissActivityReminder && (
+        <ActivityHomeReminderCards
+          reminders={activityReminders}
+          onOpenActivities={() => onNavigate('my-activities')}
+          onDismissReminder={onDismissActivityReminder}
+        />
+      )}
 
       {/* Four Main Accessible Cards:
           1. Mere Messages
@@ -829,6 +863,45 @@ export const HomeScreen: React.FC<HomeScreenProps> = React.memo(({
             </div>
             <ChevronRight className="w-5 h-5 text-purple-600 shrink-0" />
           </button>
+        </section>
+      )}
+
+      {/* My Activities Card */}
+      {isVisible('my_activities') && (
+        <section aria-label="My Activities">
+          <div className="relative">
+            {renderHideButton('my_activities', 'My Activities')}
+            <button
+              type="button"
+              onClick={() => onNavigate('my-activities')}
+              data-testid="home-card-my-activities"
+              className="w-full p-5 pr-12 rounded-3xl bg-white hover:bg-slate-50 border border-slate-200 text-left flex items-center justify-between gap-4 transition-colors"
+            >
+              <div className="flex items-start gap-3.5 min-w-0">
+                <div className="w-11 h-11 rounded-2xl bg-sky-50 border border-sky-200 flex items-center justify-center shrink-0">
+                  <ClipboardList className="w-6 h-6 text-sky-700" />
+                </div>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base sm:text-lg font-extrabold text-slate-900">
+                      My Activities
+                    </h2>
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-sky-900 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded-md tabular-nums">
+                      {activityStats.activeCount} ACTIVE
+                    </span>
+                  </div>
+                  <p className="text-xs font-semibold text-teal-800 tabular-nums">
+                    {activityStats.today} today · {activityStats.upcoming} upcoming
+                    {activityStats.overdue > 0 ? ` · ${activityStats.overdue} overdue` : ''} · {activityStats.completed} completed
+                  </p>
+                  <p className="text-sm text-slate-600">
+                    Track laundry, repairs, doctor appointments, vehicle servicing, couriers, documents &amp; book returns.
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+            </button>
+          </div>
         </section>
       )}
 

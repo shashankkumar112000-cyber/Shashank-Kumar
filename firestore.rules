@@ -467,6 +467,64 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    // Entity 13: UserActivityDoc (/users/{userId}/activities/{activityId})
+    function isValidUserActivityDoc(data, userId, activityId) {
+      return data.keys().hasAll([
+          'ownerId', 'id', 'title', 'category', 'serviceProvider',
+          'createdDateIso', 'requiredAction', 'status', 'sourceType',
+          'sourceChannel', 'sourceFingerprint', 'isDemo', 'deleted',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerId', 'id', 'title', 'category', 'serviceProvider',
+          'createdDateIso', 'scheduledDateIso', 'scheduledTimeLabel',
+          'deadlineIso', 'requiredAction', 'status', 'notes',
+          'sourceType', 'sourceChannel', 'sourceMessageId',
+          'sourceMessageTitle', 'sourceFingerprint', 'isDemo',
+          'deleted', 'completedAt', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerId) &&
+        data.ownerId == userId &&
+        data.ownerId == request.auth.uid &&
+        isValidId(data.id) &&
+        data.id == activityId &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.category is string && data.category.size() <= 40 &&
+        data.category in [
+          'Laundry and Dry Cleaning',
+          'Repairs and Maintenance',
+          'Medical Appointments',
+          'Vehicle Servicing',
+          'Courier and Parcel Collection',
+          'Document Collection',
+          'Shopping and Orders',
+          'Salon and Personal Services',
+          'Library and Book Returns',
+          'Other Activities'
+        ] &&
+        data.serviceProvider is string && data.serviceProvider.size() >= 1 && data.serviceProvider.size() <= 120 &&
+        data.createdDateIso is string && data.createdDateIso.size() >= 1 && data.createdDateIso.size() <= 32 &&
+        (!('scheduledDateIso' in data) || data.scheduledDateIso == null || (data.scheduledDateIso is string && data.scheduledDateIso.size() <= 32)) &&
+        (!('scheduledTimeLabel' in data) || data.scheduledTimeLabel == null || (data.scheduledTimeLabel is string && data.scheduledTimeLabel.size() <= 32)) &&
+        (!('deadlineIso' in data) || data.deadlineIso == null || (data.deadlineIso is string && data.deadlineIso.size() <= 32)) &&
+        data.requiredAction is string && data.requiredAction.size() <= 280 &&
+        data.status is string && data.status.size() <= 24 &&
+        data.status in ['pending', 'ready', 'scheduled', 'completed', 'cancelled'] &&
+        (!('notes' in data) || data.notes == null || (data.notes is string && data.notes.size() <= 500)) &&
+        data.sourceType is string && data.sourceType.size() <= 24 &&
+        data.sourceType in ['demo', 'detected_message', 'manual'] &&
+        data.sourceChannel is string && data.sourceChannel.size() <= 24 &&
+        data.sourceChannel in ['Demo SMS', 'Demo Email', 'Gmail', 'Gmail Inbox', 'Notification', 'Manual'] &&
+        (!('sourceMessageId' in data) || data.sourceMessageId == null || (data.sourceMessageId is string && data.sourceMessageId.size() <= 128)) &&
+        (!('sourceMessageTitle' in data) || data.sourceMessageTitle == null || (data.sourceMessageTitle is string && data.sourceMessageTitle.size() <= 140)) &&
+        data.sourceFingerprint is string && data.sourceFingerprint.size() > 0 && data.sourceFingerprint.size() <= 256 &&
+        data.isDemo is bool &&
+        data.deleted is bool &&
+        (!('completedAt' in data) || data.completedAt == null || (data.completedAt is string && data.completedAt.size() <= 64)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /users/{userId} {
       match /private/profile {
         allow get: if isValidId(userId) && isOwner(userId);
@@ -721,6 +779,30 @@ service cloud.firestore {
             'isPinnedHomeNotification', 'isHomeNotificationDismissed', 'updatedAt'
           ]);
         allow delete: if isValidId(userId) && isValidId(itemId) && isOwner(userId);
+      }
+
+      match /activities/{activityId} {
+        allow get: if isValidId(userId) && isValidId(activityId) && isOwner(userId);
+        allow list: if isOwner(userId) && existing().ownerId == request.auth.uid;
+        allow create: if isValidId(userId) && isValidId(activityId) && isOwner(userId) &&
+          isValidUserActivityDoc(incoming(), userId, activityId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time;
+        allow update: if isValidId(userId) && isValidId(activityId) && isOwner(userId) &&
+          isValidUserActivityDoc(incoming(), userId, activityId) &&
+          incoming().ownerId == existing().ownerId &&
+          incoming().id == existing().id &&
+          incoming().isDemo == existing().isDemo &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'category', 'serviceProvider', 'createdDateIso',
+            'scheduledDateIso', 'scheduledTimeLabel', 'deadlineIso',
+            'requiredAction', 'status', 'notes', 'sourceType',
+            'sourceChannel', 'sourceMessageId', 'sourceMessageTitle',
+            'sourceFingerprint', 'deleted', 'completedAt', 'updatedAt'
+          ]);
+        allow delete: if isValidId(userId) && isValidId(activityId) && isOwner(userId);
       }
     }
   }

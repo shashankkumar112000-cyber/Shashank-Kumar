@@ -1016,6 +1016,133 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "UserActivityDoc": {
+      "title": "UserActivityDoc",
+      "description": "User activity, appointment, collection, or service booking tracked in My Activities and owned by userId.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "Laundry and Dry Cleaning",
+            "Repairs and Maintenance",
+            "Medical Appointments",
+            "Vehicle Servicing",
+            "Courier and Parcel Collection",
+            "Document Collection",
+            "Shopping and Orders",
+            "Salon and Personal Services",
+            "Library and Book Returns",
+            "Other Activities"
+          ],
+          "maxLength": 40
+        },
+        "serviceProvider": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdDateIso": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "scheduledDateIso": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "scheduledTimeLabel": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "deadlineIso": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "requiredAction": {
+          "type": "string",
+          "maxLength": 280
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "ready", "scheduled", "completed", "cancelled"],
+          "maxLength": 24
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sourceType": {
+          "type": "string",
+          "enum": ["demo", "detected_message", "manual"],
+          "maxLength": 24
+        },
+        "sourceChannel": {
+          "type": "string",
+          "enum": ["Demo SMS", "Demo Email", "Gmail", "Gmail Inbox", "Notification", "Manual"],
+          "maxLength": 24
+        },
+        "sourceMessageId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "sourceMessageTitle": {
+          "type": "string",
+          "maxLength": 140
+        },
+        "sourceFingerprint": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "isDemo": {
+          "type": "boolean"
+        },
+        "deleted": {
+          "type": "boolean"
+        },
+        "completedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "id",
+        "title",
+        "category",
+        "serviceProvider",
+        "createdDateIso",
+        "requiredAction",
+        "status",
+        "sourceType",
+        "sourceChannel",
+        "sourceFingerprint",
+        "isDemo",
+        "deleted",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1066,6 +1193,10 @@
     "/users/{userId}/khaasPalItems/{itemId}": {
       "schema": { "$ref": "#/entities/KhaasPalItemDoc" },
       "description": "Khaas Pal digital invitations and interactive experiences owned by userId."
+    },
+    "/users/{userId}/activities/{activityId}": {
+      "schema": { "$ref": "#/entities/UserActivityDoc" },
+      "description": "User activities, bookings, appointments, and collections tracked in My Activities."
     }
   }
 }

@@ -4,6 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   CalendarClock,
+  ClipboardList,
   Compass,
   EyeOff,
   Globe,
@@ -17,6 +18,8 @@ import {
   Volume2,
 } from 'lucide-react';
 import type {
+  ActivityRecord,
+  ActivityReminderRecord,
   AudioDigestItem,
   AudioDigestPreferences,
   AuthConfigStatus,
@@ -67,6 +70,12 @@ import {
   getUiCopy,
 } from './data/demoData';
 import { DEMO_KHAAS_PAL_INVITATIONS } from './data/demoKhaasPal';
+import { buildDemoActivities } from './data/demoActivities';
+import {
+  computeActivityReminders,
+  extractActivitiesFromMessages,
+  mergeActivities,
+} from './services/activityEngine';
 import {
   DEFAULT_FIREBASE_APP_NAME,
   connectGmailAccountOAuth,
@@ -103,6 +112,7 @@ import {
   subscribePaymentOffers,
   subscribeSmartExpenseConfig,
   subscribeSmartExpenses,
+  subscribeUserActivities,
   subscribeUserPreferences,
   subscribeWatchAlerts,
   syncAutoPayMandatesToFirestore,
@@ -112,6 +122,7 @@ import {
   syncMobileRechargesToFirestore,
   syncPaymentOffersToFirestore,
   syncSmartExpensesToFirestore,
+  syncUserActivitiesToFirestore,
   syncUserPrivateProfile,
   syncWatchAlertsToFirestore,
 } from './services/firestoreService';
@@ -124,6 +135,7 @@ import {
   loadAutoPaySettingsForUser,
   loadConnectedGmailAccounts,
   loadDeletedMessageIdsForUser,
+  loadDismissedActivityReminderKeysForUser,
   loadDismissedFinanceReminderKeysForUser,
   loadHiddenFeaturesForUser,
   loadHiddenOfferIdsForUser,
@@ -139,11 +151,13 @@ import {
   loadStoredAutoPayMandatesForUser,
   loadStoredMobileRechargesForUser,
   loadStoredPaymentOffersForUser,
+  loadUserActivitiesForUser,
   saveAudioDigestPlayedIdsForUser,
   saveAudioDigestPrefsForUser,
   saveAutoPaySettingsForUser,
   saveConnectedGmailAccounts,
   saveDeletedMessageIdsForUser,
+  saveDismissedActivityReminderKeysForUser,
   saveDismissedFinanceReminderKeysForUser,
   saveHiddenFeaturesForUser,
   saveHiddenOfferIdsForUser,
@@ -159,6 +173,7 @@ import {
   saveStoredAutoPayMandatesForUser,
   saveStoredMobileRechargesForUser,
   saveStoredPaymentOffersForUser,
+  saveUserActivitiesForUser,
 } from './services/userStorage';
 import {
   classifyMessageSpam,
@@ -394,6 +409,11 @@ const KhaasPalInteractiveExperience = lazy(() =>
 const MapsExplorerScreen = lazy(() =>
   import('./components/MapsExplorerScreen').then((m) => ({
     default: m.MapsExplorerScreen,
+  }))
+);
+const MyActivitiesScreen = lazy(() =>
+  import('./components/MyActivitiesScreen').then((m) => ({
+    default: m.MyActivitiesScreen,
   }))
 );
 
@@ -1168,6 +1188,8 @@ export default function App() {
     setStoredMobileRecharges(loadStoredMobileRechargesForUser(nextScope));
     setStoredPaymentOffers(loadStoredPaymentOffersForUser(nextScope));
     setStoredKhaasPalItems(loadKhaasPalItemsForUser(nextScope));
+    setStoredUserActivities(loadUserActivitiesForUser(nextScope));
+    setDismissedActivityReminderKeys(loadDismissedActivityReminderKeysForUser(nextScope));
     if (digestStatusRef.current !== 'idle') {
       stopAudioDigest();
     }
@@ -1236,6 +1258,12 @@ export default function App() {
   );
   const [storedKhaasPalItems, setStoredKhaasPalItems] = useState<KhaasPalInvitation[]>(() =>
     loadKhaasPalItemsForUser('guest')
+  );
+  const [storedUserActivities, setStoredUserActivities] = useState<ActivityRecord[]>(() =>
+    loadUserActivitiesForUser('guest')
+  );
+  const [dismissedActivityReminderKeys, setDismissedActivityReminderKeys] = useState<string[]>(() =>
+    loadDismissedActivityReminderKeysForUser('guest')
   );
   const [activeKhaasPalInvitationId, setActiveKhaasPalInvitationId] = useState<string | null>(null);
   const [sharedModalInvitation, setSharedModalInvitation] = useState<KhaasPalInvitation | null>(null);
@@ -1877,6 +1905,7 @@ export default function App() {
     mobileRecharges: false,
     paymentOffers: false,
     khaasPalItems: false,
+    activities: false,
   });
   const syncedSmartTxnIdsRef = useRef<Set<string>>(new Set());
   const syncedTrackerIdsRef = useRef<Set<string>>(new Set());
@@ -1886,6 +1915,7 @@ export default function App() {
   const syncedMobileRechargeIdsRef = useRef<Set<string>>(new Set());
   const syncedPaymentOfferIdsRef = useRef<Set<string>>(new Set());
   const syncedKhaasPalIdsRef = useRef<Set<string>>(new Set());
+  const syncedActivityIdsRef = useRef<Set<string>>(new Set());
 
   const latestSyncSnapshotRef = useRef({
     language,
@@ -1911,6 +1941,7 @@ export default function App() {
     storedMobileRecharges,
     storedPaymentOffers,
     storedKhaasPalItems,
+    storedUserActivities,
   });
   latestSyncSnapshotRef.current = {
     language,
@@ -1936,6 +1967,7 @@ export default function App() {
     storedMobileRecharges,
     storedPaymentOffers,
     storedKhaasPalItems,
+    storedUserActivities,
   };
 
   useEffect(() => {
@@ -2208,6 +2240,28 @@ export default function App() {
   }, [storedKhaasPalItems]);
 
   useEffect(() => {
+    const uid = firebaseUidRef.current;
+    if (
+      isApplyingFirestoreSnapshotRef.current ||
+      !firestoreReadyRef.current.activities ||
+      !isFirestoreSessionReady(uid)
+    ) {
+      return;
+    }
+    void syncUserActivitiesToFirestore(
+      uid,
+      storedUserActivities,
+      syncedActivityIdsRef.current
+    )
+      .then((nextIds) => {
+        syncedActivityIdsRef.current = nextIds;
+      })
+      .catch((err) => {
+        console.error('Failed to sync activities to Firestore:', err);
+      });
+  }, [storedUserActivities]);
+
+  useEffect(() => {
     const unsubscribeStandalone = subscribeStandaloneSpeechStart(() => {
       if (digestStatusRef.current === 'playing') {
         digestCancelSpeechRef.current = null;
@@ -2230,6 +2284,7 @@ export default function App() {
         mobileRecharges: false,
         paymentOffers: false,
         khaasPalItems: false,
+        activities: false,
       };
       syncedSmartTxnIdsRef.current = new Set();
       syncedTrackerIdsRef.current = new Set();
@@ -2239,6 +2294,7 @@ export default function App() {
       syncedMobileRechargeIdsRef.current = new Set();
       syncedPaymentOfferIdsRef.current = new Set();
       syncedKhaasPalIdsRef.current = new Set();
+      syncedActivityIdsRef.current = new Set();
     };
 
     const hydrateBackendSession = async (options?: { autoSyncConnected?: boolean }) => {
@@ -2714,6 +2770,42 @@ export default function App() {
         });
       });
 
+      const unsubActivities = subscribeUserActivities(uid, (remoteActivities) => {
+        const wasReady = firestoreReadyRef.current.activities;
+        firestoreReadyRef.current.activities = true;
+        if (!wasReady && remoteActivities.length === 0) {
+          const localItems = latestSyncSnapshotRef.current.storedUserActivities;
+          if (localItems.length > 0) {
+            void syncUserActivitiesToFirestore(uid, localItems, syncedActivityIdsRef.current)
+              .then((nextIds) => {
+                syncedActivityIdsRef.current = nextIds;
+              })
+              .catch((err) => {
+                console.error('Failed to seed activities in Firestore:', err);
+              });
+            return;
+          }
+        }
+        syncedActivityIdsRef.current = new Set(remoteActivities.map((item) => item.id));
+        isApplyingFirestoreSnapshotRef.current = true;
+        setStoredUserActivities((prev) => {
+          const byId = new Map<string, ActivityRecord>();
+          for (const item of prev) byId.set(item.id, item);
+          for (const rem of remoteActivities) {
+            const existing = byId.get(rem.id);
+            if (!existing || rem.updatedAt >= existing.updatedAt) {
+              byId.set(rem.id, rem);
+            }
+          }
+          const merged = Array.from(byId.values());
+          saveUserActivitiesForUser(nextScope, merged);
+          return merged;
+        });
+        queueMicrotask(() => {
+          isApplyingFirestoreSnapshotRef.current = false;
+        });
+      });
+
       firestoreUnsubsRef.current = [
         unsubPrefs,
         unsubSmartCfg,
@@ -2726,6 +2818,7 @@ export default function App() {
         unsubMobileRecharges,
         unsubPaymentOffers,
         unsubKhaasPal,
+        unsubActivities,
       ];
     });
 
@@ -3112,6 +3205,38 @@ export default function App() {
     [autoPayMandates, mobileRecharges, autoPaySettings, dismissedFinanceReminderKeys]
   );
 
+  // My Activities: 6 sample demonstration items + auto-detected connected message tasks + stored manual/edited items
+  const demoActivities = useMemo(() => buildDemoActivities(getLocalTodayIso()), []);
+
+  const detectedActivitiesFromMessages = useMemo(
+    () =>
+      extractActivitiesFromMessages({
+        messages: nonDeletedMessages,
+        gmailEmails: combinedGmailEmails,
+        includeDemoMessages: false,
+      }),
+    [nonDeletedMessages, combinedGmailEmails]
+  );
+
+  const allMergedActivities = useMemo(
+    () =>
+      mergeActivities({
+        demoActivities,
+        storedActivities: storedUserActivities,
+        detectedActivities: detectedActivitiesFromMessages,
+      }),
+    [demoActivities, storedUserActivities, detectedActivitiesFromMessages]
+  );
+
+  const activityReminders = useMemo(
+    () =>
+      computeActivityReminders({
+        activities: allMergedActivities,
+        dismissedKeys: dismissedActivityReminderKeys,
+      }),
+    [allMergedActivities, dismissedActivityReminderKeys]
+  );
+
   const { reminderByMessageId, homeVisibilityByMessageId } = useMemo(() => {
     const remByMsgId = new Map<string, FinanceReminderRecord>();
     const visMap: Record<string, MessageHomeVisibilityState> = {};
@@ -3430,6 +3555,7 @@ export default function App() {
       mobileRecharges,
       financeReminders,
       gmailEmails: combinedGmailEmails,
+      activities: allMergedActivities,
       overrideListeningMode: overrideMode,
     });
 
@@ -3661,10 +3787,86 @@ export default function App() {
         | 'newsletter-reader'
         | 'offerbox'
         | 'maps-explorer'
+        | 'my-activities'
     ) => {
       pushScreen({ screen: target });
     },
     [pushScreen]
+  );
+
+  // My Activities CRUD + Reminder Handlers
+  const handleSaveActivity = useCallback(
+    (activity: ActivityRecord, isEdit: boolean) => {
+      const scope = userScopeRef.current;
+      setStoredUserActivities((prev) => {
+        const filtered = prev.filter((item) => item.id !== activity.id);
+        const next = [activity, ...filtered].slice(0, 250);
+        saveUserActivitiesForUser(scope, next);
+        return next;
+      });
+      showToast(isEdit ? `Updated "${activity.title}"` : `Added "${activity.title}"`);
+    },
+    [showToast]
+  );
+
+  const handleToggleActivityComplete = useCallback(
+    (activity: ActivityRecord) => {
+      const scope = userScopeRef.current;
+      const nowIso = new Date().toISOString();
+      const nextCompleted = activity.status !== 'completed';
+      const updated: ActivityRecord = {
+        ...activity,
+        status: nextCompleted ? 'completed' : 'pending',
+        completedAt: nextCompleted ? nowIso : null,
+        updatedAt: nowIso,
+      };
+      setStoredUserActivities((prev) => {
+        const filtered = prev.filter((item) => item.id !== activity.id);
+        const next = [updated, ...filtered].slice(0, 250);
+        saveUserActivitiesForUser(scope, next);
+        return next;
+      });
+      showToast(
+        nextCompleted
+          ? `Marked "${activity.title}" completed`
+          : `Reopened "${activity.title}"`
+      );
+    },
+    [showToast]
+  );
+
+  const handleDeleteActivity = useCallback(
+    (activity: ActivityRecord) => {
+      const scope = userScopeRef.current;
+      const nowIso = new Date().toISOString();
+      const tombstone: ActivityRecord = {
+        ...activity,
+        deleted: true,
+        updatedAt: nowIso,
+      };
+      setStoredUserActivities((prev) => {
+        const filtered = prev.filter((item) => item.id !== activity.id);
+        const next = [tombstone, ...filtered].slice(0, 250);
+        saveUserActivitiesForUser(scope, next);
+        return next;
+      });
+      showToast(`Deleted "${activity.title}"`);
+    },
+    [showToast]
+  );
+
+  const handleDismissActivityReminder = useCallback(
+    (reminder: ActivityReminderRecord) => {
+      const scope = userScopeRef.current;
+      setDismissedActivityReminderKeys((prev) => {
+        if (prev.includes(reminder.dismissKey)) return prev;
+        const next = [reminder.dismissKey, ...prev].slice(0, 200);
+        saveDismissedActivityReminderKeysForUser(scope, next);
+        return next;
+      });
+      showToast('Reminder dismissed from Home Screen.');
+    },
+    [showToast]
   );
 
   // Khaas Pal computed collections & interactive handlers
@@ -4775,6 +4977,8 @@ export default function App() {
         return 'Hidden Features';
       case 'maps-explorer':
         return 'Google Maps · Jagah & Raasta';
+      case 'my-activities':
+        return 'My Activities';
       default:
         return 'VaaniSetu';
     }
@@ -4921,6 +5125,20 @@ export default function App() {
                 </button>
               );
             })}
+            <button
+              type="button"
+              onClick={() => pushScreen({ screen: 'my-activities' })}
+              className={`w-full min-h-[46px] px-3.5 rounded-xl flex items-center gap-3 text-sm font-semibold transition-colors ${
+                currentScreen === 'my-activities'
+                  ? 'bg-teal-50 text-teal-900'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <span className={currentScreen === 'my-activities' ? 'text-teal-700' : 'text-slate-500'}>
+                <ClipboardList className="w-5 h-5" />
+              </span>
+              <span>My Activities</span>
+            </button>
           </nav>
         </div>
 
@@ -5151,6 +5369,8 @@ export default function App() {
               khaasPalPendingCount={khaasPalPendingCount}
               khaasPalTotalCount={khaasPalInvitations.length}
               pinnedKhaasPalInvitations={pinnedKhaasPalInvitations}
+              activities={allMergedActivities}
+              activityReminders={activityReminders}
               onStartVoice={handleHomeStartVoice}
               onStartTyping={handleHomeStartTyping}
               onRunExampleQuestion={handleHomeRunExampleQuestion}
@@ -5161,6 +5381,7 @@ export default function App() {
               onDismissFinanceReminder={handleDismissFinanceReminder}
               onOpenKhaasPalInvitation={(invId) => setActiveKhaasPalInvitationId(invId)}
               onDismissKhaasPalNotification={handleDismissKhaasPalNotification}
+              onDismissActivityReminder={handleDismissActivityReminder}
               onHideFeature={handleHomeHideFeature}
               onOpenSponsoredStore={handleOpenSponsoredStore}
               onNavigate={handleHomeNavigate}
@@ -5364,6 +5585,8 @@ export default function App() {
               mobileRecharges={mobileRecharges}
               paymentOffers={paymentOffers}
               financeReminders={financeReminders}
+              activities={allMergedActivities}
+              activityReminders={activityReminders}
               onContinueByVoice={(conv) =>
                 openVoiceModal({
                   mode: 'voice',
@@ -5837,6 +6060,29 @@ export default function App() {
             />
           )}
 
+          {currentScreen === 'my-activities' && (
+            <MyActivitiesScreen
+              activities={allMergedActivities}
+              reminders={activityReminders}
+              language={language}
+              speechRate={speechRate}
+              onSaveActivity={handleSaveActivity}
+              onToggleComplete={handleToggleActivityComplete}
+              onDeleteActivity={handleDeleteActivity}
+              onDismissReminder={handleDismissActivityReminder}
+              onAskVoiceQuestion={(q) =>
+                openVoiceModal({ mode: 'voice', initialQuestion: q })
+              }
+              onOpenSourceMessage={(sourceId, channel) => {
+                if (channel === 'Gmail Inbox') {
+                  pushScreen({ screen: 'gmail-detail', gmailEmailId: sourceId });
+                } else {
+                  pushScreen({ screen: 'message-detail', messageId: sourceId });
+                }
+              }}
+            />
+          )}
+
           {currentScreen === 'hidden-features' && (
             <HiddenFeaturesScreen
               language={language}
@@ -5908,6 +6154,8 @@ export default function App() {
             mobileRecharges={mobileRecharges}
             paymentOffers={paymentOffers}
             financeReminders={financeReminders}
+            activities={allMergedActivities}
+            activityReminders={activityReminders}
             onClose={() => {
               setVoiceOpen(false);
               setVoiceInitialQuestion(undefined);

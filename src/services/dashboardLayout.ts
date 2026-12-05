@@ -14,6 +14,7 @@ export const DEFAULT_DASHBOARD_FEATURE_ORDER: BuiltInHomeFeatureId[] = [
   'message_watch',
   'family_connect',
   'custom_space',
+  'my_activities',
 ];
 
 const BUILT_IN_SET = new Set<string>(DEFAULT_DASHBOARD_FEATURE_ORDER);

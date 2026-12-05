@@ -1,4 +1,5 @@
 import type {
+  ActivityRecord,
   AudioDigestPreferences,
   AutoPayMandate,
   AutoPayNotificationSettings,
@@ -751,4 +752,53 @@ export function saveKhaasPalItemsForUser(
     // Ignore storage quota issues
   }
 }
+
+const USER_ACTIVITIES_PREFIX = 'vaanisetu_user_activities_v1';
+const DISMISSED_ACTIVITY_REMINDERS_PREFIX = 'vaanisetu_dismissed_activity_reminders_v1';
+
+export function loadUserActivitiesForUser(scope: string): ActivityRecord[] {
+  try {
+    const raw = window.localStorage.getItem(`${USER_ACTIVITIES_PREFIX}::${scope}`);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is ActivityRecord =>
+          Boolean(item) &&
+          typeof item === 'object' &&
+          typeof (item as ActivityRecord).id === 'string' &&
+          typeof (item as ActivityRecord).title === 'string'
+      )
+      .slice(0, 250);
+  } catch {
+    return [];
+  }
+}
+
+export function saveUserActivitiesForUser(
+  scope: string,
+  items: ActivityRecord[]
+): void {
+  try {
+    window.localStorage.setItem(
+      `${USER_ACTIVITIES_PREFIX}::${scope}`,
+      JSON.stringify(items.slice(0, 250))
+    );
+  } catch {
+    // Ignore storage quota issues
+  }
+}
+
+export function loadDismissedActivityReminderKeysForUser(scope: string): string[] {
+  return loadBoundedIdList(DISMISSED_ACTIVITY_REMINDERS_PREFIX, scope, 200);
+}
+
+export function saveDismissedActivityReminderKeysForUser(
+  scope: string,
+  keys: string[]
+): void {
+  saveBoundedIdList(DISMISSED_ACTIVITY_REMINDERS_PREFIX, scope, keys, 200);
+}
+
 

@@ -194,7 +194,7 @@ export function maskMobileNumbersInText(text: string): string {
   );
 }
 
-function stableHashId(prefix: string, input: string): string {
+export function stableHashId(prefix: string, input: string): string {
   let h1 = 0x811c9dc5;
   let h2 = 0x9e3779b9;
   const normalized = input.trim().toLowerCase().replace(/\s+/g, ' ');

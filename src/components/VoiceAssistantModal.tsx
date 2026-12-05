@@ -17,6 +17,8 @@ import {
   HelpCircle,
 } from 'lucide-react';
 import type {
+  ActivityRecord,
+  ActivityReminderRecord,
   AutoPayMandate,
   ConversationTurn,
   DeadlineTask,
@@ -58,6 +60,8 @@ interface VoiceAssistantModalProps {
   mobileRecharges?: MobileRechargeRecord[];
   paymentOffers?: PaymentOfferRecord[];
   financeReminders?: FinanceReminderRecord[];
+  activities?: ActivityRecord[];
+  activityReminders?: ActivityReminderRecord[];
   onClose: () => void;
   onReturnHome: () => void;
   onOpenMessage: (messageId: string) => void;
@@ -86,6 +90,8 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
   mobileRecharges,
   paymentOffers,
   financeReminders,
+  activities,
+  activityReminders,
   onClose,
   onReturnHome,
   onOpenMessage,
@@ -267,6 +273,8 @@ export const VoiceAssistantModal: React.FC<VoiceAssistantModalProps> = ({
       mobileRecharges,
       paymentOffers,
       financeReminders,
+      activities,
+      activityReminders,
       history: existingHistory,
       focusedMessageId: focusedMessage?.id,
     });
